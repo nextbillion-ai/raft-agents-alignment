@@ -1,0 +1,10 @@
+bin/
+data/
+web/node_modules/
+internal/webdist/dist/assets/
+*.db
+*.db-wal
+*.db-shm
+.env
+*.secret
+*.tsbuildinfo

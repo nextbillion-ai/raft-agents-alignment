@@ -1,0 +1,16 @@
+[Unit]
+Description=Raft Agent Alignment — Living OKR Tree for Multi-Agent Organizations
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=raft-agents-alignment
+EnvironmentFile=/etc/raft-agents-alignment/env
+ExecStart=/usr/local/bin/raft-agents-alignment
+StateDirectory=raft-agents-alignment
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

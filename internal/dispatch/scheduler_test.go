@@ -1,0 +1,270 @@
+package dispatch
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nextbillion-ai/raft-agents-alignment/internal/config"
+	"github.com/nextbillion-ai/raft-agents-alignment/internal/model"
+	"github.com/nextbillion-ai/raft-agents-alignment/internal/store"
+)
+
+type sentEvent struct {
+	AgentName string
+	Summary   string
+	ExtID     string
+}
+
+type mockSender struct {
+	mu          sync.Mutex
+	events      []sentEvent
+	agents      []model.AgentCache
+	listCalls   int
+}
+
+func (m *mockSender) SendAgentEvent(ctx context.Context, serverSlug, serverID, agentName, kind, summary, externalEventID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events = append(m.events, sentEvent{AgentName: agentName, Summary: summary, ExtID: externalEventID})
+	return nil
+}
+
+func (m *mockSender) ListInstallationAgents(ctx context.Context, serverID string) ([]model.AgentCache, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.listCalls++
+	return m.agents, nil
+}
+
+func TestSchedulerV2DefaultOffAndEnglishPrompts(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	_ = st.UpsertAgents(ctx, []model.AgentCache{
+		{AgentID: "ag-1", AgentName: "PilotAgent", DisplayName: "PilotAgent"},
+		{AgentID: "ag-2", AgentName: "QuietAgent", DisplayName: "QuietAgent"},
+	})
+	admin := model.Principal{UserID: "u-1", Name: "owner", PrincipalType: "human", ServerRole: "owner"}
+	_, _, _ = st.CreateNode(ctx, store.CreateNodeInput{
+		NodeType:    model.NodeTypeObjective,
+		Title:       "提高Geofence工程质量",
+		Priority:    model.PriorityP1,
+		AssigneeIDs: []string{"ag-1", "ag-2"},
+	}, admin)
+
+	sender := &mockSender{}
+	sched := NewScheduler(config.Config{RaftClientID: "agent-alignment"}, st, sender)
+	sched.nowFunc = func() time.Time { return time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC) }
+
+	// 1. Default OFF: Tick must send ZERO periodic drives
+	sched.Tick(ctx)
+	if len(sender.events) != 0 {
+		t.Fatalf("expected 0 events when daily_drive_enabled=false, got %d", len(sender.events))
+	}
+
+	// 2. Opt in ag-1 as pilot -> only ag-1 gets periodic check-in, idempotent
+	if err := st.SetAgentDailyDrive(ctx, "ag-1", true); err != nil {
+		t.Fatalf("SetAgentDailyDrive: %v", err)
+	}
+	sched.Tick(ctx)
+	sched.Tick(ctx)
+	if len(sender.events) != 1 || sender.events[0].AgentName != "PilotAgent" {
+		t.Fatalf("expected 1 periodic check-in for PilotAgent, got %+v", sender.events)
+	}
+	periodic := sender.events[0].Summary
+	if strings.Contains(periodic, "\n") || len([]rune(periodic)) > MaxEventRunes {
+		t.Fatalf("invalid event summary format: %q", periodic)
+	}
+	if !strings.HasPrefix(periodic, "[OKR Check-in ") || strings.Contains(periodic, "MEMORY.md") {
+		t.Fatalf("periodic prompt must be English v3 without MEMORY.md assumption, got %q", periodic)
+	}
+
+	// 3. Debounced okr_changed coalesces multiple deltas into 1 English event without internal file assumptions
+	sched.QueueNotifications(ctx, map[string][]string{
+		"ag-1": {"Parent changed: top-level -> Improve quality", "Added emphasis on KR credential check"},
+	}, "obj_1")
+	ps := sched.PendingStatus()
+	if ps.PendingAgents != 1 || ps.PendingChanges != 2 {
+		t.Fatalf("unexpected pending status: %+v", ps)
+	}
+	flushed := sched.FlushNow(ctx)
+	if flushed != 1 || len(sender.events) != 2 {
+		t.Fatalf("expected 1 flushed change event, got flushed=%d total=%d", flushed, len(sender.events))
+	}
+	assigned := sender.events[1].Summary
+	if !strings.HasPrefix(assigned, "[OKR Assigned]") || !strings.Contains(assigned, "Immediately inspect") || !strings.Contains(assigned, "submit-checkin") {
+		t.Fatalf("unexpected okr_assigned prompt: %q", assigned)
+	}
+	if strings.Contains(assigned, "MEMORY.md") || strings.Contains(assigned, "okr-notes.md") {
+		t.Fatalf("okr_assigned prompt must not prescribe internal filenames: %q", assigned)
+	}
+
+	// Non-assignment update should instruct check-in ONLY for material changes
+	minorEdit := FormatChangeSummary([]string{`KR (kr_1): Renamed "Learn form the errors" -> "Learn from the errors" (by @alice)`}, true, "agent-alignment")
+	if !strings.HasPrefix(minorEdit, "[OKR Updated]") || !strings.Contains(minorEdit, "ONLY if this change materially affects") {
+		t.Fatalf("expected conditional check-in wording for non-assignment update, got: %q", minorEdit)
+	}
+}
+
+func TestRenderMyOKRsTextV3Format(t *testing.T) {
+	resp := model.MyOKRsResponse{
+		AgentID:   "ag-svc",
+		AgentName: "ServiceEngineer",
+		AlignedObjectives: []model.AgentObjectiveItem{
+			{
+				Node:           model.OKRNode{ID: "obj_121", Title: "Improve service engineering quality", Priority: model.PriorityP1},
+				AssignedByName: "alice",
+				Ancestors: []model.AncestorRef{
+					{
+						ID: "obj_1", Title: "Improve product quality",
+						SharedKRs: []model.SharedKRRef{{ID: "kr_shared", Title: "Follow safe rollout checklist"}},
+					},
+				},
+				ActiveKRs: []model.AgentKRBrief{
+					{ID: "kr_1", Title: "Zero credential leaks", Priority: model.PriorityP0, Emphasized: true},
+				},
+				RecentEvents: []model.NodeEvent{
+					{ID: "evt_1", Summary: "Assigned to @ServiceEngineer", ActorName: "alice", CreatedAt: "2026-12-08T22:21:28Z"},
+				},
+			},
+		},
+	}
+	txt := RenderMyOKRsText(resp)
+	if !strings.Contains(txt, "★ FOCUS") || !strings.Contains(txt, "Shared KR: Follow safe rollout checklist") {
+		t.Fatalf("missing expected v3 sections in RenderMyOKRsText:\n%s", txt)
+	}
+	if !strings.Contains(txt, "- Assigned by: @alice") || !strings.Contains(txt, "Assigned to @ServiceEngineer (by @alice)") {
+		t.Fatalf("missing assigner/actor attribution in RenderMyOKRsText:\n%s", txt)
+	}
+	if strings.Contains(txt, "MEMORY.md") || strings.Contains(txt, "memory_snippet") {
+		t.Fatalf("RenderMyOKRsText must not mention MEMORY.md or memory_snippet:\n%s", txt)
+	}
+	if strings.Contains(txt, "[P0]") || strings.Contains(txt, "[P1]") || strings.Contains(txt, "[P2]") {
+		t.Fatalf("RenderMyOKRsText must not render priority tags:\n%s", txt)
+	}
+}
+
+func TestSchedulerAutoSyncsAgents(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	sender := &mockSender{
+		agents: []model.AgentCache{
+			{AgentID: "ag-1", AgentName: "Alpha", DisplayName: "Alpha"},
+			{AgentID: "ag-2", AgentName: "Beta", DisplayName: "Beta"},
+		},
+	}
+	_ = st.SaveServerMeta(ctx, "srv-1", "test-server", "Test Server")
+	now := time.Date(2026, 12, 8, 8, 0, 0, 0, time.UTC)
+	sched := NewScheduler(config.Config{}, st, sender)
+	sched.nowFunc = func() time.Time { return now }
+
+	// First tick syncs immediately
+	sched.Tick(ctx)
+	if sender.listCalls != 1 {
+		t.Fatalf("expected 1 ListInstallationAgents call, got %d", sender.listCalls)
+	}
+	agents, err := st.ListAgentSummaries(ctx, 48)
+	if err != nil || len(agents) != 2 {
+		t.Fatalf("expected 2 synced agents in store, got len=%d err=%v", len(agents), err)
+	}
+
+	// Subsequent tick within 15m does not re-sync
+	now = now.Add(5 * time.Minute)
+	sched.Tick(ctx)
+	if sender.listCalls != 1 {
+		t.Fatalf("expected throttled sync (still 1 call), got %d", sender.listCalls)
+	}
+
+	// After 15m, next tick syncs again
+	now = now.Add(11 * time.Minute)
+	sched.Tick(ctx)
+	if sender.listCalls != 2 {
+		t.Fatalf("expected 2nd sync after 15m, got %d", sender.listCalls)
+	}
+}
+
+func TestSchedulerPersistsPendingAcrossRestart(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	_ = st.UpsertAgents(ctx, []model.AgentCache{
+		{AgentID: "ag-1", AgentName: "AgentHarnessEngineer", DisplayName: "AgentHarnessEngineer", IsActive: true},
+	})
+	admin := model.Principal{UserID: "u1", Name: "owner", PrincipalType: "human", ServerRole: "owner"}
+	obj, notifs, err := st.CreateNode(ctx, store.CreateNodeInput{
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Find the best practice",
+		AssigneeIDs: []string{"ag-1"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode: %v", err)
+	}
+	if len(notifs["ag-1"]) == 0 || !strings.Contains(notifs["ag-1"][0], "(by @owner)") {
+		t.Fatalf("expected actor attribution in CreateNode delta, got %+v", notifs["ag-1"])
+	}
+	objs, _, err := st.GetAgentOKRs(ctx, "ag-1", false)
+	if err != nil || len(objs) != 1 || objs[0].AssignedByName != "owner" {
+		t.Fatalf("expected AssignedByName=owner in GetAgentOKRs, got objs=%+v err=%v", objs, err)
+	}
+
+	now := time.Date(2026, 12, 8, 22, 21, 28, 0, time.UTC)
+	sender1 := &mockSender{}
+	sched1 := NewScheduler(config.Config{RaftClientID: "agent-alignment"}, st, sender1)
+	sched1.nowFunc = func() time.Time { return now }
+
+	sched1.QueueNotifications(ctx, map[string][]string{
+		"ag-1": {`You were aligned to Objective "Find the best practice"`},
+	}, obj.ID)
+
+	if pending := sched1.PendingForNode(ctx, obj.ID); len(pending) != 1 || pending[0].AgentName != "AgentHarnessEngineer" {
+		t.Fatalf("expected 1 pending notification for node, got %+v", pending)
+	}
+
+	// Simulate process restart 13 seconds later before the 60s debounce fires
+	sender2 := &mockSender{}
+	sched2 := NewScheduler(config.Config{RaftClientID: "agent-alignment"}, st, sender2)
+	sched2.nowFunc = func() time.Time { return now.Add(13 * time.Second) }
+
+	if ps := sched2.PendingStatus(); ps.PendingAgents != 1 || ps.PendingChanges != 1 {
+		t.Fatalf("expected restored pending notification after restart, got %+v", ps)
+	}
+
+	// Advance past 60s debounce window and tick
+	sched2.nowFunc = func() time.Time { return now.Add(65 * time.Second) }
+	sched2.Tick(ctx)
+
+	if len(sender2.events) != 1 {
+		t.Fatalf("expected 1 delivered event after restart + debounce, got %d", len(sender2.events))
+	}
+	if ps := sched2.PendingStatus(); ps.PendingAgents != 0 {
+		t.Fatalf("expected 0 pending after flush, got %+v", ps)
+	}
+
+	// Verify node dispatch logs include the delivered event
+	logs, err := st.ListNodeDispatchLogs(ctx, obj.ID, 10)
+	if err != nil || len(logs) != 1 || logs[0].Status != "sent" {
+		t.Fatalf("expected 1 sent node dispatch log, got len=%d err=%v logs=%+v", len(logs), err, logs)
+	}
+
+	// Verify pending table is empty after flush
+	remaining, err := st.ListPendingNotifications(ctx)
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("expected 0 persisted pending rows after flush, got len=%d err=%v", len(remaining), err)
+	}
+}

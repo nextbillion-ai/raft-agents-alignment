@@ -1,0 +1,15 @@
+@import "tailwindcss";
+@import "@botiverse/raft-ui/styles.css";
+@source "../node_modules/@botiverse/raft-ui/dist/**/*.{js,mjs}";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+#root {
+  isolation: isolate;
+}
