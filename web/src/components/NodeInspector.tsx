@@ -351,10 +351,9 @@ export function NodeInspector({
       <Tabs
         value={tab}
         onValueChange={(v) => setTab(v as 'details' | 'checkins' | 'evolution')}
-        variant="underline"
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        <div className="shrink-0 border-b border-line-hairline px-4">
+        <div className="shrink-0 border-b border-line-hairline px-4 py-2.5">
           <TabsList>
             <TabsTab value="details">
               <TabsLabel>Details</TabsLabel>
