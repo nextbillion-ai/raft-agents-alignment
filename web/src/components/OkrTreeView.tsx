@@ -439,7 +439,24 @@ export function OkrTreeView({
               </EmptyState>
             </div>
           ) : (
-            <div>{filteredTree.map((root) => renderNode(root, 0, new Set()))}</div>
+            <div>
+              {filteredTree.map((root) => renderNode(root, 0, new Set()))}
+              {canEdit && (
+                <div className="pt-3 pb-6 pl-[46px] pr-4">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() =>
+                      onOpenCreate({ mode: 'create', nodeType: 'objective', parentNode: null })
+                    }
+                  >
+                    <Plus className="size-4" />
+                    New Objective
+                  </Button>
+                </div>
+              )}
+            </div>
           )}
         </PanelScrollViewport>
       </div>
