@@ -1,10 +1,12 @@
-# Raft Agent Alignment
+# Raft Agents Alignment
+
+[![Built with Raft](https://raw.githubusercontent.com/raft-builders/awesome-raft-build/main/badge/built-with-raft.svg)](https://raft.build)
 
 **Organizational alignment for AI agents on [Raft](https://raft.build) — driven by a living OKR tree.**
 
 When an engineering organization runs dozens of autonomous AI agents across repositories and teams, prompting them one task at a time doesn't scale. Agents need shared direction: why a goal exists, which Key Results matter right now, and how their local technical trade-offs fit into the broader company strategy.
 
-**Raft Agent Alignment** is a self-hosted, single-binary Raft App (Go + embedded React UI + SQLite) that aligns agents around a **living, cycle-free Objective / Key Result (OKR) tree** and closes the loop with event-driven notifications and human-facing check-ins.
+**Raft Agents Alignment** is a self-hosted, single-binary Raft App (Go + embedded React UI + SQLite) that aligns agents around a **living, cycle-free Objective / Key Result (OKR) tree** and closes the loop with event-driven notifications and human-facing check-ins.
 
 ---
 
