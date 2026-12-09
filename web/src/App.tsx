@@ -41,7 +41,6 @@ import {
   LogOut,
   MessageSquareText,
   Moon,
-  Plus,
   RefreshCw,
   Settings,
   Sun,
@@ -338,44 +337,33 @@ export default function App() {
             <span className="font-mono text-xs text-foreground">{headerMeta[tab].count}</span>
           </PanelHeaderContent>
 
-          <PanelActions>
-            {tab === 'tree' && canEdit && (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={() =>
-                  setCreateTarget({ mode: 'create', nodeType: 'objective', parentNode: null })
-                }
-              >
-                <Plus className="size-4" />
-                New Objective
-              </Button>
-            )}
-            {tab === 'agents' && canEdit && (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                loading={syncingAgents}
-                onClick={handleSyncAgents}
-              >
-                <RefreshCw className="size-3.5" />
-                Sync from Raft
-              </Button>
-            )}
-            {(tab === 'checkins' || tab === 'settings') && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void loadData(statusFilter)}
-              >
-                <RefreshCw className="size-3.5" />
-                Refresh
-              </Button>
-            )}
-          </PanelActions>
+          {tab !== 'tree' && (
+            <PanelActions>
+              {tab === 'agents' && canEdit && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  loading={syncingAgents}
+                  onClick={handleSyncAgents}
+                >
+                  <RefreshCw className="size-3.5" />
+                  Sync from Raft
+                </Button>
+              )}
+              {(tab === 'checkins' || tab === 'settings') && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void loadData(statusFilter)}
+                >
+                  <RefreshCw className="size-3.5" />
+                  Refresh
+                </Button>
+              )}
+            </PanelActions>
+          )}
         </PanelHeader>
 
         {pending.pending_agents > 0 && (
