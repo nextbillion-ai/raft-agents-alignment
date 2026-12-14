@@ -212,3 +212,75 @@ func TestSQLiteStoreV2AlignmentEvolutionAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected export snapshot: err=%v checkins=%d", err, len(snap.Checkins))
 	}
 }
+
+func TestSQLiteStoreLatestCheckinsPerAgent(t *testing.T) {
+	ctx := context.Background()
+	st, err := OpenSQLite(filepath.Join(t.TempDir(), "okr.db"))
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	cashierAvatar := "https://api.raft.build/api/avatars/pixel/YXN0cm9uYXV0.svg"
+	dalioAvatar := "https://api.raft.build/api/avatars/pixel/dmlzb3I.svg"
+	if err := st.UpsertAgents(ctx, []model.AgentCache{
+		{AgentID: "ag-a", AgentName: "Cashier", DisplayName: "Cashier", AvatarURL: &cashierAvatar},
+		{AgentID: "ag-b", AgentName: "Dalio", DisplayName: "Dalio", AvatarURL: &dalioAvatar},
+	}); err != nil {
+		t.Fatalf("UpsertAgents: %v", err)
+	}
+	admin := model.Principal{UserID: "u-1", Name: "owner", PrincipalType: "human", ServerRole: "owner"}
+	obj, _, err := st.CreateNode(ctx, CreateNodeInput{
+		NodeType:    model.NodeTypeObjective,
+		Title:       "保持正现金流收益",
+		AssigneeIDs: []string{"ag-a", "ag-b"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode: %v", err)
+	}
+
+	if _, err := st.CreateCheckin(ctx, obj.ID, "ag-a", "first update from Cashier"); err != nil {
+		t.Fatalf("CreateCheckin 1: %v", err)
+	}
+	if _, err := st.CreateCheckin(ctx, obj.ID, "ag-b", "update from Dalio"); err != nil {
+		t.Fatalf("CreateCheckin 2: %v", err)
+	}
+	if _, err := st.CreateCheckin(ctx, obj.ID, "ag-a", "second update from Cashier"); err != nil {
+		t.Fatalf("CreateCheckin 3: %v", err)
+	}
+
+	tree, err := st.GetTree(ctx, "active")
+	if err != nil || len(tree) != 1 {
+		t.Fatalf("GetTree: err=%v len=%d", err, len(tree))
+	}
+	root := tree[0]
+	if root.CheckinCount != 3 {
+		t.Fatalf("expected CheckinCount=3, got %d", root.CheckinCount)
+	}
+	if len(root.LatestCheckins) != 2 {
+		t.Fatalf("expected 2 per-agent latest check-ins, got %d", len(root.LatestCheckins))
+	}
+	if root.LatestCheckins[0].AgentName != "Cashier" || root.LatestCheckins[0].Content != "second update from Cashier" {
+		t.Fatalf("unexpected newest check-in: %+v", root.LatestCheckins[0])
+	}
+	if root.LatestCheckins[0].AvatarURL == nil || *root.LatestCheckins[0].AvatarURL != cashierAvatar {
+		t.Fatalf("expected Cashier avatar %q, got %v", cashierAvatar, root.LatestCheckins[0].AvatarURL)
+	}
+	if root.LatestCheckins[1].AgentName != "Dalio" || root.LatestCheckins[1].Content != "update from Dalio" {
+		t.Fatalf("unexpected second check-in: %+v", root.LatestCheckins[1])
+	}
+	if root.LatestCheckins[1].AvatarURL == nil || *root.LatestCheckins[1].AvatarURL != dalioAvatar {
+		t.Fatalf("expected Dalio avatar %q, got %v", dalioAvatar, root.LatestCheckins[1].AvatarURL)
+	}
+	if root.LatestCheckin == nil || root.LatestCheckin.ID != root.LatestCheckins[0].ID {
+		t.Fatalf("expected LatestCheckin to match LatestCheckins[0], got %+v", root.LatestCheckin)
+	}
+
+	node, err := st.GetNode(ctx, obj.ID)
+	if err != nil {
+		t.Fatalf("GetNode: %v", err)
+	}
+	if node.CheckinCount != 3 || len(node.LatestCheckins) != 2 {
+		t.Fatalf("GetNode hydration mismatch: count=%d latest=%d", node.CheckinCount, len(node.LatestCheckins))
+	}
+}

@@ -60,11 +60,15 @@ import { formatExactTime, formatRelativeTime, initials } from './format';
 import { MarkdownView } from './MarkdownView';
 import type { CreateDialogTarget } from './NodeDialogs';
 
+export type InspectorTab = 'checkins' | 'details' | 'evolution';
+
 interface NodeInspectorProps {
   node: OKRNode;
   allNodesFlat: OKRNode[];
   agents: AgentSummary[];
   canEdit: boolean;
+  activeTab?: InspectorTab;
+  onTabChange?: (tab: InspectorTab) => void;
   onClose: () => void;
   onUpdated: () => void;
   onOpenCreate: (target: CreateDialogTarget) => void;
@@ -108,14 +112,28 @@ export function NodeInspector({
   allNodesFlat,
   agents,
   canEdit,
+  activeTab,
+  onTabChange,
   onClose,
   onUpdated,
   onOpenCreate,
   onRequestDelete,
 }: NodeInspectorProps) {
-  const [tab, setTab] = useState<'details' | 'checkins' | 'evolution'>('details');
+  const [internalTab, setInternalTab] = useState<InspectorTab>('checkins');
+  const tab = activeTab ?? internalTab;
+  const setTab = (next: InspectorTab) => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
 
   const [title, setTitle] = useState(node.title);
+  const agentAvatarById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ag of agents) {
+      if (ag.avatar_url) map.set(ag.agent_id, ag.avatar_url);
+    }
+    return map;
+  }, [agents]);
   const [description, setDescription] = useState(node.description);
   const [status, setStatus] = useState<NodeStatus>(node.status);
   const [parentId, setParentId] = useState<string>(node.parent_id ?? '');
@@ -350,16 +368,16 @@ export function NodeInspector({
 
       <Tabs
         value={tab}
-        onValueChange={(v) => setTab(v as 'details' | 'checkins' | 'evolution')}
+        onValueChange={(v) => setTab(v as InspectorTab)}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         <div className="shrink-0 border-b border-line-hairline px-4 py-2.5">
           <TabsList>
-            <TabsTab value="details">
-              <TabsLabel>Details</TabsLabel>
-            </TabsTab>
             <TabsTab value="checkins">
               <TabsLabel>Check-ins ({checkins.length})</TabsLabel>
+            </TabsTab>
+            <TabsTab value="details">
+              <TabsLabel>Details</TabsLabel>
             </TabsTab>
             <TabsTab value="evolution">
               <TabsLabel>Evolution ({timelineEntries.length})</TabsLabel>
@@ -612,31 +630,34 @@ export function NodeInspector({
                 </EmptyState>
               ) : (
                 <div className="divide-y divide-line-hairline">
-                  {checkins.map((ci) => (
-                    <article key={ci.id} className="space-y-2 py-4 first:pt-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <Avatar type="agent" size="xs">
-                            {ci.avatar_url && (
-                              <AvatarImage src={ci.avatar_url} alt={ci.display_name} />
-                            )}
-                            <AvatarFallback>{initials(ci.display_name)}</AvatarFallback>
-                          </Avatar>
-                          <span className="truncate text-sm font-semibold text-foreground">
-                            @{ci.agent_name}
-                          </span>
+                  {checkins.map((ci) => {
+                    const avatarUrl = ci.avatar_url || agentAvatarById.get(ci.agent_id);
+                    return (
+                      <article key={ci.id} className="space-y-2 py-4 first:pt-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Avatar type="agent" size="xs">
+                              {avatarUrl && (
+                                <AvatarImage src={avatarUrl} alt={ci.display_name} />
+                              )}
+                              <AvatarFallback>{initials(ci.display_name)}</AvatarFallback>
+                            </Avatar>
+                            <span className="truncate text-sm font-semibold text-foreground">
+                              @{ci.agent_name}
+                            </span>
+                          </div>
+                          <time
+                            dateTime={ci.created_at}
+                            title={formatExactTime(ci.created_at)}
+                            className="shrink-0 font-mono text-xs text-foreground"
+                          >
+                            {formatRelativeTime(ci.created_at)}
+                          </time>
                         </div>
-                        <time
-                          dateTime={ci.created_at}
-                          title={formatExactTime(ci.created_at)}
-                          className="shrink-0 font-mono text-xs text-foreground"
-                        >
-                          {formatRelativeTime(ci.created_at)}
-                        </time>
-                      </div>
-                      <MarkdownView content={ci.content} />
-                    </article>
-                  ))}
+                        <MarkdownView content={ci.content} />
+                      </article>
+                    );
+                  })}
                 </div>
               )}
             </PanelScrollViewport>

@@ -67,10 +67,12 @@ type OKRNode struct {
 	UpdatedAt          string     `json:"updated_at"`
 
 	// Hydrated associations for API responses
-	Assignments   []AssignmentView `json:"assignments,omitempty"`
-	LatestCheckin *CheckinView     `json:"latest_checkin,omitempty"`
-	RecentEvents  []NodeEvent      `json:"recent_events,omitempty"`
-	Children      []*OKRNode       `json:"children,omitempty"`
+	Assignments    []AssignmentView `json:"assignments,omitempty"`
+	LatestCheckin  *CheckinView     `json:"latest_checkin,omitempty"`
+	LatestCheckins []CheckinView    `json:"latest_checkins,omitempty"`
+	CheckinCount   int              `json:"checkin_count,omitempty"`
+	RecentEvents   []NodeEvent      `json:"recent_events,omitempty"`
+	Children       []*OKRNode       `json:"children,omitempty"`
 }
 
 type AssignmentView struct {

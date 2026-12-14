@@ -31,10 +31,11 @@ import {
   Plus,
 } from 'lucide-react';
 import { api } from '../api';
-import type { AgentSummary, NodeStatus, OKRNode } from '../types';
-import { formatRelativeTime, initials } from './format';
+import type { AgentSummary, CheckinView, NodeStatus, OKRNode } from '../types';
+import { formatExactTime, formatRelativeTime, initials } from './format';
+import { MarkdownView, formatCheckinPreview } from './MarkdownView';
 import { DeleteNodeAlert, NodeCreateDialog, type CreateDialogTarget } from './NodeDialogs';
-import { NodeInspector } from './NodeInspector';
+import { NodeInspector, type InspectorTab } from './NodeInspector';
 
 interface OkrTreeViewProps {
   tree: OKRNode[];
@@ -63,6 +64,13 @@ function flattenTree(nodes: OKRNode[]): OKRNode[] {
   return out;
 }
 
+function getNodeLatestCheckins(node: OKRNode): CheckinView[] {
+  if (node.latest_checkins && node.latest_checkins.length > 0) {
+    return node.latest_checkins;
+  }
+  return node.latest_checkin ? [node.latest_checkin] : [];
+}
+
 function filterTreeByQuery(nodes: OKRNode[], q: string): OKRNode[] {
   if (!q) return nodes;
   const lower = q.toLowerCase();
@@ -70,6 +78,7 @@ function filterTreeByQuery(nodes: OKRNode[], q: string): OKRNode[] {
     const out: OKRNode[] = [];
     for (const n of list) {
       const children = n.children ? walk(n.children) : [];
+      const checkins = getNodeLatestCheckins(n);
       const matchesSelf =
         n.title.toLowerCase().includes(lower) ||
         n.description.toLowerCase().includes(lower) ||
@@ -78,6 +87,12 @@ function filterTreeByQuery(nodes: OKRNode[], q: string): OKRNode[] {
           (a) =>
             a.agent_name.toLowerCase().includes(lower) ||
             a.display_name.toLowerCase().includes(lower),
+        ) ||
+        checkins.some(
+          (ci) =>
+            ci.content.toLowerCase().includes(lower) ||
+            ci.agent_name.toLowerCase().includes(lower) ||
+            ci.display_name.toLowerCase().includes(lower),
         );
       if (matchesSelf || children.length > 0) {
         out.push({ ...n, children });
@@ -102,9 +117,18 @@ export function OkrTreeView({
 }: OkrTreeViewProps) {
   const [search, setSearch] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [expandedCheckins, setExpandedCheckins] = useState<Record<string, boolean>>({});
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('checkins');
   const [deleteTarget, setDeleteTarget] = useState<OKRNode | null>(null);
 
   const flatNodes = useMemo(() => flattenTree(tree), [tree]);
+  const agentAvatarById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ag of agents) {
+      if (ag.avatar_url) map.set(ag.agent_id, ag.avatar_url);
+    }
+    return map;
+  }, [agents]);
   const selectedNode = useMemo(
     () => (selectedNodeId ? flatNodes.find((n) => n.id === selectedNodeId) ?? null : null),
     [flatNodes, selectedNodeId],
@@ -113,6 +137,23 @@ export function OkrTreeView({
 
   const toggleCollapse = (id: string) => {
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const toggleCheckinExpand = (checkinId: string) => {
+    setExpandedCheckins((prev) => ({ ...prev, [checkinId]: !prev[checkinId] }));
+  };
+
+  const handleSelectRow = (node: OKRNode) => {
+    const hasCheckins = getNodeLatestCheckins(node).length > 0;
+    if (!selectedNodeId) {
+      setInspectorTab(hasCheckins ? 'checkins' : 'details');
+    }
+    onSelectNodeId(node.id);
+  };
+
+  const handleOpenNodeCheckins = (nodeId: string) => {
+    setInspectorTab('checkins');
+    onSelectNodeId(nodeId);
   };
 
   const quickStatus = async (node: OKRNode, nextStatus: NodeStatus) => {
@@ -148,116 +189,118 @@ export function OkrTreeView({
     const ownOwnerIds = new Set(assignees.map((a) => a.agent_id));
     const isFocusKR =
       node.node_type === 'kr' && assignees.some((a) => parentOwnerIds.has(a.agent_id));
+    const latestCheckins = getNodeLatestCheckins(node);
+    const visibleCheckins = latestCheckins.slice(0, 3);
+    const hiddenAgentCheckins = Math.max(0, latestCheckins.length - visibleCheckins.length);
+    const totalCheckins = node.checkin_count ?? latestCheckins.length;
 
     return (
       <div key={node.id}>
         <div
           role="button"
           tabIndex={0}
-          onClick={() => onSelectNodeId(node.id)}
+          onClick={() => handleSelectRow(node)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
-              onSelectNodeId(node.id);
+              handleSelectRow(node);
             }
           }}
           style={{ paddingLeft: `${16 + depth * 22}px` }}
           className={cn(
-            'group flex min-h-12 cursor-pointer items-center gap-2.5 border-b border-line-hairline pr-4 py-2.5 transition-colors focus-visible:shadow-focus',
+            'group cursor-pointer border-b border-line-hairline pr-4 py-2.5 transition-colors focus-visible:shadow-focus',
             isSelected ? 'bg-fill-cell-selected' : 'hover:bg-fill-cell-hover',
           )}
         >
-          {/* Expand / collapse toggle */}
-          <button
-            type="button"
-            aria-label={isCollapsed ? 'Expand' : 'Collapse'}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (hasChildren) toggleCollapse(node.id);
-            }}
-            className={cn(
-              'flex size-5 shrink-0 items-center justify-center rounded-xs text-foreground',
-              hasChildren ? 'hover:bg-fill-medium' : 'invisible',
-            )}
-          >
-            {isCollapsed ? (
-              <ChevronRight className="size-3.5" />
-            ) : (
-              <ChevronDown className="size-3.5" />
-            )}
-          </button>
+          <div className="flex min-h-7 items-center gap-2.5">
+            {/* Expand / collapse toggle */}
+            <button
+              type="button"
+              aria-label={isCollapsed ? 'Expand' : 'Collapse'}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (hasChildren) toggleCollapse(node.id);
+              }}
+              className={cn(
+                'flex size-5 shrink-0 items-center justify-center rounded-xs text-foreground',
+                hasChildren ? 'hover:bg-fill-medium' : 'invisible',
+              )}
+            >
+              {isCollapsed ? (
+                <ChevronRight className="size-3.5" />
+              ) : (
+                <ChevronDown className="size-3.5" />
+              )}
+            </button>
 
-          {/* O / KR semantic badge */}
-          <Badge
-            appearance="outline"
-            variant="information"
-            className="min-w-7 shrink-0 justify-center"
-          >
-            {node.node_type === 'objective' ? 'O' : 'KR'}
-          </Badge>
+            {/* O / KR semantic badge */}
+            <Badge
+              appearance="outline"
+              variant="information"
+              className="min-w-7 shrink-0 justify-center"
+            >
+              {node.node_type === 'objective' ? 'O' : 'KR'}
+            </Badge>
 
-          {/* Title & optional status / focus indicator */}
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span
-                className={cn(
-                  'truncate text-sm text-foreground',
-                  node.node_type === 'objective' ? 'font-semibold' : 'font-normal',
+            {/* Title & optional status / focus indicator */}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span
+                  className={cn(
+                    'truncate text-sm text-foreground',
+                    node.node_type === 'objective' ? 'font-semibold' : 'font-normal',
+                  )}
+                >
+                  {node.title}
+                </span>
+                {isFocusKR && (
+                  <Badge appearance="soft" variant="you" className="shrink-0">
+                    ★ FOCUS
+                  </Badge>
                 )}
-              >
-                {node.title}
-              </span>
-              {isFocusKR && (
-                <Badge appearance="soft" variant="you" className="shrink-0">
-                  ★ FOCUS
-                </Badge>
-              )}
-              {node.status !== 'active' && (
-                <Badge appearance="outline" variant="muted" className="shrink-0">
-                  {node.status}
-                </Badge>
-              )}
+                {node.status !== 'active' && (
+                  <Badge appearance="outline" variant="muted" className="shrink-0">
+                    {node.status}
+                  </Badge>
+                )}
+              </div>
             </div>
-            {node.latest_checkin && (
-              <div className="mt-0.5 truncate font-mono text-[11px] text-foreground">
-                @{node.latest_checkin.agent_name} ·{' '}
-                {formatRelativeTime(node.latest_checkin.created_at)}
+
+            {/* Assigned Agents */}
+            {assignees.length > 0 && (
+              <div
+                className="hidden shrink-0 items-center gap-1.5 sm:flex"
+                title={assignees.map((a) => `@${a.agent_name}`).join(', ')}
+              >
+                <AvatarGroup>
+                  {assignees.slice(0, 3).map((a) => {
+                    const avatarUrl = a.avatar_url || agentAvatarById.get(a.agent_id);
+                    return (
+                      <Avatar key={a.agent_id} type="agent" size="2xs" title={`@${a.agent_name}`}>
+                        {avatarUrl && <AvatarImage src={avatarUrl} alt={a.display_name} />}
+                        <AvatarFallback>{initials(a.display_name)}</AvatarFallback>
+                      </Avatar>
+                    );
+                  })}
+                </AvatarGroup>
+                <span className="whitespace-nowrap font-mono text-xs text-foreground">
+                  @{assignees[0].agent_name}
+                  {assignees.length > 1 && (
+                    <span className="font-sans text-foreground-muted">
+                      {' '}
+                      and {assignees.length - 1} other {assignees.length === 2 ? 'agent' : 'agents'}
+                    </span>
+                  )}
+                </span>
               </div>
             )}
-          </div>
 
-          {/* Assigned Agents */}
-          {assignees.length > 0 && (
-            <div
-              className="hidden shrink-0 items-center gap-1.5 sm:flex"
-              title={assignees.map((a) => `@${a.agent_name}`).join(', ')}
-            >
-              <AvatarGroup>
-                {assignees.slice(0, 3).map((a) => (
-                  <Avatar key={a.agent_id} type="agent" size="2xs" title={`@${a.agent_name}`}>
-                    {a.avatar_url && <AvatarImage src={a.avatar_url} alt={a.display_name} />}
-                    <AvatarFallback>{initials(a.display_name)}</AvatarFallback>
-                  </Avatar>
-                ))}
-              </AvatarGroup>
-              <span className="whitespace-nowrap font-mono text-xs text-foreground">
-                @{assignees[0].agent_name}
-                {assignees.length > 1 && (
-                  <span className="font-sans text-foreground-muted">
-                    {' '}
-                    and {assignees.length - 1} other {assignees.length === 2 ? 'agent' : 'agents'}
-                  </span>
-                )}
-              </span>
-            </div>
-          )}
-
-          {/* Hover actions for editors */}
-          {canEdit && (
-            <div
-              className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
-              onClick={(e) => e.stopPropagation()}
-            >
+            {/* Hover actions for editors */}
+            {canEdit && (
+              <div
+                className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+                onClick={(e) => e.stopPropagation()}
+              >
               {node.node_type === 'objective' && (
                 <DropdownMenu>
                   <DropdownMenuTrigger
@@ -368,6 +411,91 @@ export function OkrTreeView({
               </DropdownMenu>
             </div>
           )}
+          </div>
+
+          {/* Inline latest check-ins per agent */}
+          {visibleCheckins.length > 0 && (
+            <div className="mt-2 space-y-1.5 pl-[68px]">
+              {visibleCheckins.map((ci) => {
+                const isExpanded = !!expandedCheckins[ci.id];
+                const preview = formatCheckinPreview(ci.content);
+                const nonEmptyLines = preview.split('\n').filter(Boolean).length;
+                const canExpand = preview.length > 140 || nonEmptyLines > 3;
+                const avatarUrl = ci.avatar_url || agentAvatarById.get(ci.agent_id);
+
+                return (
+                  <div
+                    key={ci.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenNodeCheckins(node.id);
+                    }}
+                    className="rounded-md border border-line-hairline bg-layer-card px-3 py-2 transition-colors hover:border-line-strong"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <Avatar type="agent" size="2xs" title={`@${ci.agent_name}`}>
+                          {avatarUrl && (
+                            <AvatarImage src={avatarUrl} alt={ci.display_name} />
+                          )}
+                          <AvatarFallback>{initials(ci.display_name)}</AvatarFallback>
+                        </Avatar>
+                        <span className="truncate font-mono text-xs font-semibold text-foreground">
+                          @{ci.agent_name}
+                        </span>
+                        <time
+                          dateTime={ci.created_at}
+                          title={formatExactTime(ci.created_at)}
+                          className="shrink-0 font-mono text-[11px] text-foreground-muted"
+                        >
+                          · {formatRelativeTime(ci.created_at)}
+                        </time>
+                      </div>
+                      {canExpand && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleCheckinExpand(ci.id);
+                          }}
+                          className="shrink-0 text-[11px] font-medium text-foreground-muted underline-offset-2 hover:text-foreground hover:underline"
+                        >
+                          {isExpanded ? 'Collapse' : 'Expand'}
+                        </button>
+                      )}
+                    </div>
+                    {isExpanded ? (
+                      <div className="mt-1.5">
+                        <MarkdownView
+                          content={ci.content}
+                          className="space-y-1.5 [&_h3]:text-xs [&_h4]:text-xs [&_li]:text-xs [&_p]:text-xs"
+                        />
+                      </div>
+                    ) : (
+                      <p className="mt-1 line-clamp-3 whitespace-pre-line text-xs leading-relaxed text-foreground">
+                        {preview}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+
+              {totalCheckins > visibleCheckins.length && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleOpenNodeCheckins(node.id);
+                  }}
+                  className="font-mono text-[11px] text-foreground-muted underline-offset-2 hover:text-foreground hover:underline"
+                >
+                  {hiddenAgentCheckins > 0
+                    ? `+${hiddenAgentCheckins} more agent check-in(s) · View all ${totalCheckins} check-ins`
+                    : `View all ${totalCheckins} check-ins`}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {hasChildren && !isCollapsed && (
@@ -467,6 +595,8 @@ export function OkrTreeView({
           allNodesFlat={flatNodes}
           agents={agents}
           canEdit={canEdit}
+          activeTab={inspectorTab}
+          onTabChange={setInspectorTab}
           onClose={() => onSelectNodeId(null)}
           onUpdated={onChanged}
           onOpenCreate={(t) => onOpenCreate(t)}
@@ -480,7 +610,10 @@ export function OkrTreeView({
         onClose={() => onOpenCreate(null)}
         onSuccess={(created) => {
           onChanged();
-          if (created) onSelectNodeId(created.id);
+          if (created) {
+            setInspectorTab('details');
+            onSelectNodeId(created.id);
+          }
         }}
       />
 
