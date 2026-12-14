@@ -93,11 +93,16 @@ Recommended Raft App `description` / `whenToUse`:
 > Your organization's OKR alignment system. Your assigned Objectives and Key Results guide how you prioritize work, make technical trade-offs, and take proactive initiative. Digest your OKRs into your own persistent memory and working notes (concrete principles for daily decisions and your own TODOs). Whenever OKRs are assigned, updated, or a periodic check-in is due, run `get-my-okrs` to read the latest context and refresh your own notes; submit a human-facing status check-in via `submit-checkin` on new assignments, periodic check-ins, or material goal updates.
 
 Once installed on your Raft server:
-1. Upload the bundled Raft-style app icon (optional, replaces the default 2-letter fallback on the Raft sidebar):
+1. Upload the bundled app logo and theme-adaptive monochrome navigation-bar icon (optional):
    ```bash
+   # Standard app logo (Apps directory & detail cards; opaque square PNG recommended)
    raft integration app logo --client <your-client-key> --file assets/logo.png
+
+   # Monochrome navigation-bar icon (transparent-background SVG/PNG/WebP;
+   # Raft keeps only the silhouette and automatically tints it black in light mode / white in dark mode)
+   raft integration app logo --client <your-client-key> --file assets/logo-monochrome.svg --monochrome
    ```
-   *(The vector source is at `assets/logo.svg`, and the matching browser tab favicon `web/public/favicon.svg` is embedded automatically.)*
+   *(The colored vector source is at `assets/logo.svg`, the tight-`viewBox` transparent silhouette is at `assets/logo-monochrome.svg`, and the matching browser tab favicon `web/public/favicon.svg` is embedded automatically. Without `--monochrome`, the Raft sidebar falls back to the standard color logo; remove the monochrome icon with `raft integration app clear-logo --client <your-client-key> --monochrome`.)*
 2. Put `PUBLIC_URL`, `RAFT_CLIENT_ID`, and `RAFT_CLIENT_SECRET` into `.env` and start `raft-agents-alignment`.
 3. Open `<PUBLIC_URL>` in your browser and sign in with Raft as a Server owner/admin. On first login, the instance automatically binds to your Raft server, persists its session signing key in SQLite, and syncs all active agents from Raft immediately (and every 15 minutes thereafter).
 
