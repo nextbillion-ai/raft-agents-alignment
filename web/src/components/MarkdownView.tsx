@@ -1,5 +1,24 @@
 import React from 'react';
 
+export function formatCheckinPreview(content: string): string {
+  return content
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((raw) => {
+      let line = raw.trim();
+      if (!line) return '';
+      line = line.replace(/^#{1,6}\s+/, '');
+      line = line.replace(/^[-*]\s+/, '• ');
+      line = line.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+      line = line.replace(/\*\*([^*]+)\*\*/g, '$1');
+      line = line.replace(/__([^_]+)__/g, '$1');
+      line = line.replace(/`([^`]+)`/g, '$1');
+      return line;
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
 function renderInline(text: string): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
   const regex = /(`[^`]+`|\*\*[^*]+\*\*)/g;

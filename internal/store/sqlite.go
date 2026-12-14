@@ -1124,11 +1124,16 @@ FROM okr_nodes WHERE id = ?`, id)
 		return nil, err
 	}
 	n.Assignments = assignMap[n.ID]
-	latestMap, err := s.latestCheckinByNode(ctx)
+	latestMap, countMap, err := s.latestCheckinsByNode(ctx)
 	if err != nil {
 		return nil, err
 	}
-	n.LatestCheckin = latestMap[n.ID]
+	if cis := latestMap[n.ID]; len(cis) > 0 {
+		n.LatestCheckins = cis
+		first := cis[0]
+		n.LatestCheckin = &first
+	}
+	n.CheckinCount = countMap[n.ID]
 	evts, _ := s.ListNodeEvents(ctx, n.ID, 10)
 	n.RecentEvents = evts
 	return n, nil
@@ -1166,13 +1171,18 @@ FROM okr_nodes`
 	if err != nil {
 		return nil, err
 	}
-	latestMap, err := s.latestCheckinByNode(ctx)
+	latestMap, countMap, err := s.latestCheckinsByNode(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, n := range nodes {
 		n.Assignments = assignMap[n.ID]
-		n.LatestCheckin = latestMap[n.ID]
+		if cis := latestMap[n.ID]; len(cis) > 0 {
+			n.LatestCheckins = cis
+			first := cis[0]
+			n.LatestCheckin = &first
+		}
+		n.CheckinCount = countMap[n.ID]
 	}
 	return nodes, nil
 }
@@ -1965,23 +1975,24 @@ ORDER BY oa.assigned_at ASC`)
 	return res, nil
 }
 
-func (s *SQLiteStore) latestCheckinByNode(ctx context.Context) (map[string]*model.CheckinView, error) {
+func (s *SQLiteStore) latestCheckinsByNode(ctx context.Context) (map[string][]model.CheckinView, map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT c.id, c.node_id, c.agent_id, c.content, c.created_at,
        n.title, n.node_type, n.priority,
        COALESCE(a.agent_name, c.agent_id), COALESCE(a.display_name, c.agent_id), a.avatar_url
 FROM checkins c
 JOIN (
-    SELECT node_id, MAX(rowid) AS max_rid FROM checkins GROUP BY node_id
-) latest ON latest.node_id = c.node_id AND latest.max_rid = c.rowid
+    SELECT node_id, agent_id, MAX(rowid) AS max_rid FROM checkins GROUP BY node_id, agent_id
+) latest ON latest.node_id = c.node_id AND latest.agent_id = c.agent_id AND latest.max_rid = c.rowid
 JOIN okr_nodes n ON n.id = c.node_id
-LEFT JOIN agent_cache a ON a.agent_id = c.agent_id`)
+LEFT JOIN agent_cache a ON a.agent_id = c.agent_id
+ORDER BY c.created_at DESC, c.rowid DESC`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 
-	res := map[string]*model.CheckinView{}
+	res := map[string][]model.CheckinView{}
 	for rows.Next() {
 		var v model.CheckinView
 		if err := rows.Scan(
@@ -1989,12 +2000,32 @@ LEFT JOIN agent_cache a ON a.agent_id = c.agent_id`)
 			&v.NodeTitle, &v.NodeType, &v.NodePriority,
 			&v.AgentName, &v.DisplayName, &v.AvatarURL,
 		); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		vc := v
-		res[v.NodeID] = &vc
+		res[v.NodeID] = append(res[v.NodeID], v)
 	}
-	return res, nil
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	counts := map[string]int{}
+	crows, err := s.db.QueryContext(ctx, `SELECT node_id, COUNT(*) FROM checkins GROUP BY node_id`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer crows.Close()
+	for crows.Next() {
+		var nodeID string
+		var cnt int
+		if err := crows.Scan(&nodeID, &cnt); err != nil {
+			return nil, nil, err
+		}
+		counts[nodeID] = cnt
+	}
+	if err := crows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return res, counts, nil
 }
 
 func buildAncestorRefsWithSharedKRs(

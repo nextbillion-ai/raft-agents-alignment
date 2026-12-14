@@ -79,6 +79,8 @@ export interface OKRNode {
   updated_at: string;
   assignments?: AssignmentView[];
   latest_checkin?: CheckinView | null;
+  latest_checkins?: CheckinView[];
+  checkin_count?: number;
   recent_events?: NodeEvent[];
   children?: OKRNode[];
 }
