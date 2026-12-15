@@ -1458,6 +1458,7 @@ func parentOwnerIDsFromMap(parentID *string, assignMap map[string][]model.Assign
 	for _, a := range assigns {
 		owners = append(owners, a.AgentID)
 	}
+	sort.Strings(owners)
 	return owners
 }
 
@@ -1508,7 +1509,7 @@ func (s *SQLiteStore) listNodeOwnerIDs(ctx context.Context, nodeID string) ([]st
 SELECT agent_id
 FROM okr_assignments
 WHERE node_id = ?
-ORDER BY assigned_at ASC, agent_id ASC`, nodeID)
+ORDER BY agent_id ASC`, nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -2639,7 +2640,7 @@ SELECT oa.node_id, oa.agent_id, oa.role,
        oa.assigned_by, oa.assigned_at
 FROM okr_assignments oa
 LEFT JOIN agent_cache a ON a.agent_id = oa.agent_id
-ORDER BY oa.assigned_at ASC, oa.agent_id ASC`)
+ORDER BY oa.assigned_at ASC`)
 	if err != nil {
 		return nil, err
 	}
