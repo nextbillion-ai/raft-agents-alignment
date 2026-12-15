@@ -70,7 +70,6 @@ function patchNodeInTree(nodes: OKRNode[], updated: OKRNode): OKRNode[] {
     const nextChildren = n.children ? patchNodeInTree(n.children, updated) : n.children;
     if (n.id === updated.id) {
       return {
-        ...n,
         ...updated,
         assignments: updated.assignments ?? [],
         parent_owner_ids: updated.parent_owner_ids ?? [],
