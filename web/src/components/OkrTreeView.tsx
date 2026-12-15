@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   AvatarFallback,
@@ -31,12 +31,19 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
+  UserPlus,
 } from 'lucide-react';
 import { api } from '../api';
 import type { AgentSummary, CheckinView, NodeStatus, OKRNode } from '../types';
 import { formatExactTime, formatRelativeTime, initials } from './format';
 import { MarkdownView, formatCheckinPreview } from './MarkdownView';
-import { DeleteNodeAlert, NodeCreateDialog, type CreateDialogTarget } from './NodeDialogs';
+import {
+  AssignAgentsDialog,
+  DeleteNodeAlert,
+  NodeCreateDialog,
+  type AssignDialogTarget,
+  type CreateDialogTarget,
+} from './NodeDialogs';
 import { NodeInspector, type InspectorTab } from './NodeInspector';
 
 interface OkrTreeViewProps {
@@ -132,6 +139,9 @@ export function OkrTreeView({
   const [expandedCheckins, setExpandedCheckins] = useState<Record<string, boolean>>({});
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('checkins');
   const [deleteTarget, setDeleteTarget] = useState<OKRNode | null>(null);
+  const [assignTarget, setAssignTarget] = useState<AssignDialogTarget | null>(null);
+  const plusTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const moreTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const flatNodes = useMemo(() => flattenTree(tree), [tree]);
   const agentAvatarById = useMemo(() => {
@@ -320,17 +330,22 @@ export function OkrTreeView({
               <div
                 className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
                 onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
               >
-              {node.node_type === 'objective' && (
+              {node.node_type === 'objective' ? (
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     render={
                       <Button
+                        ref={(el) => {
+                          if (el) plusTriggerRefs.current.set(node.id, el);
+                          else plusTriggerRefs.current.delete(node.id);
+                        }}
                         type="button"
                         size="icon-xs"
                         variant="ghost"
-                        aria-label="Add Sub-Objective or Key Result"
-                        title="Add Sub-Objective or Key Result"
+                        aria-label="Add or Assign"
+                        title="Add Sub-Objective, Key Result, or Assign Agents"
                       >
                         <Plus className="size-3.5" />
                       </Button>
@@ -357,13 +372,51 @@ export function OkrTreeView({
                       </Badge>
                       Add Key Result
                     </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      disabled={isNodeSaving}
+                      onClick={() =>
+                        setAssignTarget({
+                          node,
+                          parentOwnerIds: effectiveParentOwnerIds,
+                          triggerEl: plusTriggerRefs.current.get(node.id) ?? null,
+                        })
+                      }
+                    >
+                      <span className="flex min-w-7 shrink-0 items-center justify-center">
+                        <UserPlus className="size-3.5" />
+                      </span>
+                      Assign Agents
+                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
+              ) : (
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Assign Agents"
+                  title="Assign Agents"
+                  disabled={isNodeSaving}
+                  onClick={(e) =>
+                    setAssignTarget({
+                      node,
+                      parentOwnerIds: effectiveParentOwnerIds,
+                      triggerEl: e.currentTarget,
+                    })
+                  }
+                >
+                  <Plus className="size-3.5" />
+                </Button>
               )}
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
                     <Button
+                      ref={(el) => {
+                        if (el) moreTriggerRefs.current.set(node.id, el);
+                        else moreTriggerRefs.current.delete(node.id);
+                      }}
                       type="button"
                       size="icon-xs"
                       variant="ghost"
@@ -374,6 +427,20 @@ export function OkrTreeView({
                   }
                 />
                 <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    disabled={isNodeSaving}
+                    onClick={() =>
+                      setAssignTarget({
+                        node,
+                        parentOwnerIds: effectiveParentOwnerIds,
+                        triggerEl: moreTriggerRefs.current.get(node.id) ?? null,
+                      })
+                    }
+                  >
+                    <UserPlus className="size-3.5" />
+                    Assign Agents
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   {node.node_type === 'objective' && (
                     <>
                       <DropdownMenuItem
@@ -676,6 +743,15 @@ export function OkrTreeView({
             onSelectNodeId(created.id);
           }
         }}
+      />
+
+      <AssignAgentsDialog
+        target={assignTarget}
+        agents={agents}
+        saving={assignTarget ? pendingSaveNodeIds?.has(assignTarget.node.id) : false}
+        onUpdateNode={onUpdateNode}
+        onClose={() => setAssignTarget(null)}
+        onSuccess={onChanged}
       />
 
       <DeleteNodeAlert

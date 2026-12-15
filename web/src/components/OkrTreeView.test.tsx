@@ -100,7 +100,7 @@ describe('OkrTreeView', () => {
       />,
     );
 
-    await user.click(screen.getByRole('button', { name: 'Add Sub-Objective or Key Result' }));
+    await user.click(screen.getByRole('button', { name: 'Add or Assign' }));
     await user.click(await screen.findByRole('menuitem', { name: /Add Key Result/i }));
 
     expect(onOpenCreate).toHaveBeenCalledWith({
@@ -279,13 +279,128 @@ describe('OkrTreeView', () => {
     );
 
     await user.click(screen.getByRole('button', { name: 'More actions' }));
-    const markCompleted = await screen.findByRole('menuitem', { name: 'Mark Completed' });
+    const assignItem = await screen.findByRole('menuitem', { name: 'Assign Agents' });
+    const markCompleted = screen.getByRole('menuitem', { name: 'Mark Completed' });
     const archiveItem = screen.getByRole('menuitem', { name: 'Archive' });
 
+    expect(assignItem).toHaveAttribute('aria-disabled', 'true');
     expect(markCompleted).toHaveAttribute('aria-disabled', 'true');
     expect(archiveItem).toHaveAttribute('aria-disabled', 'true');
 
     await user.click(markCompleted);
     expect(onUpdateNode).not.toHaveBeenCalled();
+  });
+
+  it('opens Assign Agents from Objective + dropdown and from KR + button with FOCUS badges (including Completed tab)', async () => {
+    const user = userEvent.setup();
+    const geo = makeAgent({ agent_id: 'ag-geo', agent_name: 'geo-engineer', display_name: 'Geo Engineer' });
+    const ncc = makeAgent({ agent_id: 'ag-ncc', agent_name: 'ncc-engineer', display_name: 'NCC Engineer' });
+    const kr = makeNode({
+      id: 'kr-1',
+      parent_id: 'obj-1',
+      node_type: 'kr',
+      status: 'completed',
+      title: 'Zero flaky builds',
+      assignments: [],
+      parent_owner_ids: ['ag-geo'],
+    });
+    const obj = makeNode({
+      id: 'obj-1',
+      title: 'Platform Reliability',
+      assignments: [makeAssignment('obj-1', geo)],
+    });
+    const onSelectNodeId = vi.fn();
+    const onUpdateNode = vi.fn().mockResolvedValue(
+      makeNode({ ...obj, assignments: [makeAssignment('obj-1', geo), makeAssignment('obj-1', ncc)] }),
+    );
+
+    const { rerender } = renderWithProviders(
+      <OkrTreeView
+        tree={[obj]}
+        statusFilter="active"
+        onStatusFilterChange={vi.fn()}
+        agents={[geo, ncc]}
+        canEdit
+        selectedNodeId={null}
+        onSelectNodeId={onSelectNodeId}
+        createTarget={null}
+        onOpenCreate={vi.fn()}
+        onUpdateNode={onUpdateNode}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    // Objective + dropdown -> Assign Agents
+    await user.click(screen.getByRole('button', { name: 'Add or Assign' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Assign Agents' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Assign Agents' });
+    expect(within(dialog).getByText('Platform Reliability')).toBeInTheDocument();
+    await user.click(within(dialog).getByText('NCC Engineer'));
+    await user.click(within(dialog).getByRole('button', { name: 'Save Assignments' }));
+
+    await waitFor(() => {
+      expect(onUpdateNode).toHaveBeenCalledWith('obj-1', { assignee_ids: ['ag-geo', 'ag-ncc'] });
+    });
+    expect(onSelectNodeId).not.toHaveBeenCalled();
+
+    // Switch to Completed view where only KR is present (parent Objective filtered out) -> uses parent_owner_ids
+    rerender(
+      <OkrTreeView
+        tree={[kr]}
+        statusFilter="completed"
+        onStatusFilterChange={vi.fn()}
+        agents={[geo, ncc]}
+        canEdit
+        selectedNodeId={null}
+        onSelectNodeId={onSelectNodeId}
+        createTarget={null}
+        onOpenCreate={vi.fn()}
+        onUpdateNode={onUpdateNode}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    const krPlusBtn = screen.getByRole('button', { name: 'Assign Agents' });
+    krPlusBtn.focus();
+    await user.keyboard('{Enter}');
+
+    const krDialog = await screen.findByRole('dialog', { name: 'Assign Agents' });
+    expect(within(krDialog).getByText('Zero flaky builds')).toBeInTheDocument();
+    const geoLabel = within(krDialog).getByText('Geo Engineer').closest('label') as HTMLElement;
+    expect(within(geoLabel).getByText('★ FOCUS')).toBeInTheDocument();
+    expect(onSelectNodeId).not.toHaveBeenCalled();
+
+    // Pressing Escape closes the dialog and restores focus to the KR + trigger button
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Assign Agents' })).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(krPlusBtn).toHaveFocus();
+    });
+  });
+
+  it('disables KR + Assign Agents button while a save is pending for that KR', () => {
+    const kr = makeNode({ id: 'kr-saving', parent_id: 'obj-1', node_type: 'kr', title: 'Saving KR' });
+
+    renderWithProviders(
+      <OkrTreeView
+        tree={[kr]}
+        statusFilter="active"
+        onStatusFilterChange={vi.fn()}
+        agents={[]}
+        canEdit
+        selectedNodeId={null}
+        onSelectNodeId={vi.fn()}
+        createTarget={null}
+        onOpenCreate={vi.fn()}
+        pendingSaveNodeIds={new Set(['kr-saving'])}
+        onUpdateNode={vi.fn()}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Assign Agents' })).toBeDisabled();
   });
 });

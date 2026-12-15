@@ -327,4 +327,92 @@ describe('App status filter switching', () => {
       expect(updateSpy).toHaveBeenNthCalledWith(2, 'obj-1', { description: 'New desc' });
     });
   });
+
+  it('reflects quick-assigned agents on immediate reopen before delayed tree refresh and preserves unsaved inspector drafts on another node', async () => {
+    const user = userEvent.setup();
+    const geo = makeAgent({ agent_id: 'ag-geo', agent_name: 'geo-engineer', display_name: 'Geo Engineer' });
+    const ncc = makeAgent({ agent_id: 'ag-ncc', agent_name: 'ncc-engineer', display_name: 'NCC Engineer' });
+    const kr = makeNode({
+      id: 'kr-1',
+      parent_id: 'obj-1',
+      node_type: 'kr',
+      title: 'Keep build under 10m',
+      assignments: [],
+      parent_owner_ids: ['ag-geo'],
+    });
+    const obj = makeNode({
+      id: 'obj-1',
+      title: 'CICD Reliability',
+      assignments: [makeAssignment('obj-1', geo)],
+      children: [kr],
+    });
+
+    vi.spyOn(api, 'me').mockResolvedValue({ principal: makePrincipal(), can_edit: true });
+    vi.spyOn(api, 'dashboard').mockResolvedValue(makeDashboard({ tree: [obj], agents: [geo, ncc] }));
+    vi.spyOn(api, 'settings').mockResolvedValue(makeSettings());
+    vi.spyOn(api, 'dispatchLogs').mockResolvedValue({ logs: [] });
+    vi.spyOn(api, 'pendingNotifications').mockResolvedValue({
+      pending_agents: 0,
+      pending_changes: 0,
+      seconds_remaining: 0,
+    });
+    vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
+    vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });
+
+    let treeCalls = 0;
+    const delayedRefresh = createDeferred<{ tree: OKRNode[] }>();
+    vi.spyOn(api, 'tree').mockImplementation(() => {
+      treeCalls++;
+      if (treeCalls === 1) return Promise.resolve({ tree: [obj] });
+      return delayedRefresh.promise;
+    });
+
+    const krWithGeo = makeNode({ ...kr, assignments: [makeAssignment('kr-1', geo)] });
+    const krWithBoth = makeNode({
+      ...kr,
+      assignments: [makeAssignment('kr-1', geo), makeAssignment('kr-1', ncc)],
+    });
+    const updateSpy = vi
+      .spyOn(api, 'updateNode')
+      .mockResolvedValueOnce(krWithGeo)
+      .mockResolvedValueOnce(krWithBoth);
+
+    renderWithProviders(<App />);
+    expect(await screen.findByText('CICD Reliability')).toBeInTheDocument();
+
+    // Open Objective Details inspector and type an unsaved title draft
+    await user.click(screen.getByText('CICD Reliability'));
+    const objTitleInput = await screen.findByDisplayValue('CICD Reliability');
+    await user.clear(objTitleInput);
+    await user.type(objTitleInput, 'CICD Reliability Draft');
+
+    // Quick-assign Geo to child KR via KR + button
+    await user.click(screen.getByRole('button', { name: 'Assign Agents' }));
+    const dialog1 = await screen.findByRole('dialog', { name: 'Assign Agents' });
+    await user.click(within(dialog1).getByText('Geo Engineer'));
+    await user.click(within(dialog1).getByRole('button', { name: 'Save Assignments' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenNthCalledWith(1, 'kr-1', { assignee_ids: ['ag-geo'] });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Assign Agents' })).not.toBeInTheDocument();
+    });
+
+    // Unsaved Objective title in inspector must remain intact
+    expect(screen.getByDisplayValue('CICD Reliability Draft')).toBeInTheDocument();
+
+    // Immediately reopen Assign Agents before delayed GET /api/tree resolves: Geo must already be checked
+    await user.click(screen.getByRole('button', { name: 'Assign Agents' }));
+    const dialog2 = await screen.findByRole('dialog', { name: 'Assign Agents' });
+    expect(within(dialog2).getByText('Aligned Agents (1 selected)')).toBeInTheDocument();
+
+    await user.click(within(dialog2).getByText('NCC Engineer'));
+    await user.click(within(dialog2).getByRole('button', { name: 'Save Assignments' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenNthCalledWith(2, 'kr-1', { assignee_ids: ['ag-geo', 'ag-ncc'] });
+    });
+    expect(screen.getByDisplayValue('CICD Reliability Draft')).toBeInTheDocument();
+  });
 });

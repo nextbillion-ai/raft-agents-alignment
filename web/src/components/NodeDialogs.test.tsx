@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { api } from '../api';
-import { DeleteNodeAlert, NodeCreateDialog } from './NodeDialogs';
+import { AssignAgentsDialog, DeleteNodeAlert, NodeCreateDialog } from './NodeDialogs';
 import { makeAgent, makeAssignment, makeNode } from '../test/fixtures';
 import { renderWithProviders } from '../test/render';
+import type { OKRNode } from '../types';
 
 describe('NodeDialogs', () => {
   it('creates a Key Result with selected agents and highlights parent owners as FOCUS', async () => {
@@ -80,5 +81,127 @@ describe('NodeDialogs', () => {
     });
     expect(onDeleted).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('AssignAgentsDialog filters by @handle, shows FOCUS for KR parent owners, locks controls while saving, and patches assignee_ids', async () => {
+    const user = userEvent.setup();
+    const geo = makeAgent({ agent_id: 'ag-geo', agent_name: 'geo-engineer', display_name: 'Geo Engineer' });
+    const ncc = makeAgent({ agent_id: 'ag-ncc', agent_name: 'ncc-engineer', display_name: 'NCC Engineer' });
+    const kr = makeNode({
+      id: 'kr-1',
+      parent_id: 'obj-1',
+      node_type: 'kr',
+      title: 'CICD runs under 10 minutes',
+      assignments: [makeAssignment('kr-1', geo)],
+      parent_owner_ids: ['ag-geo'],
+    });
+
+    let resolveSave!: (node: OKRNode) => void;
+    const onUpdateNode = vi.fn(
+      () =>
+        new Promise<OKRNode>((res) => {
+          resolveSave = res;
+        }),
+    );
+    const onSuccess = vi.fn();
+    const onClose = vi.fn();
+
+    renderWithProviders(
+      <AssignAgentsDialog
+        target={{ node: kr, parentOwnerIds: new Set(['ag-geo']) }}
+        agents={[geo, ncc]}
+        onUpdateNode={onUpdateNode}
+        onClose={onClose}
+        onSuccess={onSuccess}
+      />,
+    );
+
+    expect(screen.getByText('Assign Agents')).toBeInTheDocument();
+    expect(screen.getByText('CICD runs under 10 minutes')).toBeInTheDocument();
+    expect(screen.getByText('Aligned Agents (1 selected)')).toBeInTheDocument();
+
+    const saveBtn = screen.getByRole('button', { name: 'Save Assignments' });
+    expect(saveBtn).toBeDisabled();
+
+    const geoLabel = screen.getByText('Geo Engineer').closest('label') as HTMLElement;
+    const nccLabel = screen.getByText('NCC Engineer').closest('label') as HTMLElement;
+    expect(within(geoLabel).getByText('★ FOCUS')).toBeInTheDocument();
+    expect(within(nccLabel).queryByText('★ FOCUS')).not.toBeInTheDocument();
+
+    // Filter by @handle
+    const searchInput = screen.getByPlaceholderText('Filter agents by name or @handle…');
+    await user.type(searchInput, '@ncc');
+    expect(screen.getByText('NCC Engineer')).toBeInTheDocument();
+    expect(screen.queryByText('Geo Engineer')).not.toBeInTheDocument();
+
+    // Select NCC -> becomes dirty; unselect -> disabled again; select -> save
+    await user.click(screen.getByText('NCC Engineer'));
+    expect(screen.getByText('Aligned Agents (2 selected)')).toBeInTheDocument();
+    expect(saveBtn).toBeEnabled();
+
+    await user.click(screen.getByText('NCC Engineer'));
+    expect(saveBtn).toBeDisabled();
+
+    await user.click(screen.getByText('NCC Engineer'));
+    await user.click(saveBtn);
+
+    expect(onUpdateNode).toHaveBeenCalledWith('kr-1', { assignee_ids: ['ag-geo', 'ag-ncc'] });
+    // Controls locked while request is in flight
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(searchInput).toBeDisabled();
+    expect(screen.getByRole('checkbox')).toHaveAttribute('aria-disabled', 'true');
+
+    await act(async () => {
+      resolveSave(
+        makeNode({
+          ...kr,
+          assignments: [makeAssignment('kr-1', geo), makeAssignment('kr-1', ncc)],
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it('AssignAgentsDialog stays open on error and falls back to api.updateNode when onUpdateNode is omitted', async () => {
+    const user = userEvent.setup();
+    const geo = makeAgent({ agent_id: 'ag-geo', agent_name: 'geo-engineer', display_name: 'Geo Engineer' });
+    const obj = makeNode({ id: 'obj-1', title: 'Platform Quality', assignments: [] });
+    const updateSpy = vi
+      .spyOn(api, 'updateNode')
+      .mockRejectedValueOnce(new Error('Network error'))
+      .mockResolvedValueOnce(makeNode({ ...obj, assignments: [makeAssignment('obj-1', geo)] }));
+    const onSuccess = vi.fn();
+    const onClose = vi.fn();
+
+    renderWithProviders(
+      <AssignAgentsDialog
+        target={{ node: obj, parentOwnerIds: new Set(['ag-geo']) }}
+        agents={[geo]}
+        onClose={onClose}
+        onSuccess={onSuccess}
+      />,
+    );
+
+    // Objective dialog should not show FOCUS badge
+    expect(screen.queryByText('★ FOCUS')).not.toBeInTheDocument();
+
+    await user.click(screen.getByText('Geo Engineer'));
+    await user.click(screen.getByRole('button', { name: 'Save Assignments' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Save Assignments' })).toBeEnabled();
+
+    // Retry succeeds
+    await user.click(screen.getByRole('button', { name: 'Save Assignments' }));
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+    expect(onSuccess).toHaveBeenCalledTimes(1);
   });
 });
