@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { api } from '../api';
 import { OkrTreeView } from './OkrTreeView';
@@ -62,9 +62,16 @@ describe('OkrTreeView', () => {
     );
 
     expect(screen.getByText('Ensure high quality CICD workflow')).toBeInTheDocument();
-    expect(screen.getByText('CICD workflow includes Linter and Unit Tests')).toBeInTheDocument();
-    expect(screen.getByText('Complete within 10 minutes')).toBeInTheDocument();
-    expect(screen.getAllByText('★ FOCUS')).toHaveLength(1);
+    const focusKRRow = screen
+      .getByText('CICD workflow includes Linter and Unit Tests')
+      .closest('[role="button"]') as HTMLElement;
+    const regularKRRow = screen
+      .getByText('Complete within 10 minutes')
+      .closest('[role="button"]') as HTMLElement;
+    expect(focusKRRow).not.toBeNull();
+    expect(regularKRRow).not.toBeNull();
+    expect(within(focusKRRow).getByText('★ FOCUS')).toBeInTheDocument();
+    expect(within(regularKRRow).queryByText('★ FOCUS')).not.toBeInTheDocument();
 
     const filterInput = screen.getByPlaceholderText('Filter OKRs or @agent…');
     await user.type(filterInput, 'matrix shards');

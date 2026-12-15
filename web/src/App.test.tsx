@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { api } from './api';
 import App from './App';
@@ -60,11 +60,12 @@ describe('App status filter switching', () => {
     expect(await screen.findByText('Archived Objective')).toBeInTheDocument();
 
     // Late resolution of the aborted Completed request must NOT overwrite Archived view
-    completedDeferred.resolve({ tree: [completedNode] });
-    await waitFor(() => {
-      expect(screen.getByText('Archived Objective')).toBeInTheDocument();
-      expect(screen.queryByText('Completed Objective')).not.toBeInTheDocument();
+    await act(async () => {
+      completedDeferred.resolve({ tree: [completedNode] });
+      await Promise.resolve();
     });
+    expect(screen.getByText('Archived Objective')).toBeInTheDocument();
+    expect(screen.queryByText('Completed Objective')).not.toBeInTheDocument();
   });
 
   it('shows recovery error state and reloads when Retry is clicked after a failed status switch', async () => {

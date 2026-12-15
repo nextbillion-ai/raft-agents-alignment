@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { api } from '../api';
 import { DeleteNodeAlert, NodeCreateDialog } from './NodeDialogs';
@@ -37,7 +37,12 @@ describe('NodeDialogs', () => {
     );
 
     expect(screen.getByText('New Key Result')).toBeInTheDocument();
-    expect(screen.getAllByText('★ FOCUS')).toHaveLength(1);
+    const geoOption = screen.getByText('Geo Engineer').closest('label') as HTMLElement;
+    const nccOption = screen.getByText('NCC Engineer').closest('label') as HTMLElement;
+    expect(geoOption).not.toBeNull();
+    expect(nccOption).not.toBeNull();
+    expect(within(geoOption).getByText('★ FOCUS')).toBeInTheDocument();
+    expect(within(nccOption).queryByText('★ FOCUS')).not.toBeInTheDocument();
 
     await user.type(screen.getByPlaceholderText('e.g. Unit test coverage reaches 100%'), 'Zero flaky tests');
     await user.click(screen.getByText('Geo Engineer'));
