@@ -294,6 +294,9 @@ func renderSubObjectives(b *strings.Builder, subs []model.AgentSubObjective, dep
 		if sub.Description != "" {
 			b.WriteString(fmt.Sprintf("%sDetail: %s\n", childIndent, sub.Description))
 		}
+		if sub.EffectiveUntil != nil && *sub.EffectiveUntil != "" {
+			b.WriteString(fmt.Sprintf("%sEffective until: %s\n", childIndent, *sub.EffectiveUntil))
+		}
 		for _, kr := range sub.ActiveKRs {
 			focus := ""
 			if kr.Emphasized {

@@ -1872,9 +1872,43 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 		return nil, nil, err
 	}
 
+	// Collect all node IDs visible to this agent (owned subtrees + ancestor chains of assigned nodes)
+	// so historical move events never leak titles or IDs from branches outside the viewer's scope.
+	visibleNodeIDs := map[string]bool{}
+	markAncestorsVisible := func(nodeID string) {
+		cur := byID[nodeID]
+		visited := map[string]bool{}
+		for cur != nil && !visited[cur.ID] {
+			visited[cur.ID] = true
+			visibleNodeIDs[cur.ID] = true
+			if cur.ParentID == nil {
+				break
+			}
+			cur = byID[*cur.ParentID]
+		}
+	}
+	var markSubtreeVisible func(nodeID string)
+	markSubtreeVisible = func(nodeID string) {
+		if visibleNodeIDs[nodeID] {
+			return
+		}
+		visibleNodeIDs[nodeID] = true
+		for _, c := range childrenByParent[nodeID] {
+			markSubtreeVisible(c.ID)
+		}
+	}
+	for _, n := range assignedObjNodes {
+		markSubtreeVisible(n.ID)
+		markAncestorsVisible(n.ID)
+	}
+	for _, k := range assignedKRNodes {
+		markAncestorsVisible(k.ID)
+	}
+
 	// An assigned Objective whose ancestor Objective is already in assignedObjIDs
-	// will be embedded inside that ancestor's SubObjectives (with AssignedToMe=true) instead of duplicated.
-	hasAssignedAncestor := func(nodeID string) bool {
+	// will be embedded inside that ancestor's SubObjectives (with AssignedToMe=true) instead of duplicated,
+	// provided every intermediate node along the chain is an Objective (so buildSubObjectives can reach it).
+	hasReachableAssignedAncestor := func(nodeID string) bool {
 		cur, ok := byID[nodeID]
 		if !ok || cur == nil {
 			return false
@@ -1886,7 +1920,10 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 				break
 			}
 			visited[p.ID] = true
-			if p.NodeType == model.NodeTypeObjective && assignedObjIDs[p.ID] {
+			if p.NodeType != model.NodeTypeObjective {
+				return false
+			}
+			if assignedObjIDs[p.ID] {
 				return true
 			}
 			cur = p
@@ -1920,7 +1957,7 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 			if emphasized {
 				brief.AssignedByName = s.assignedByNameForAgent(ctx, child.ID, agentID)
 				if evts, err := s.ListNodeEvents(ctx, child.ID, 3); err == nil {
-					brief.RecentEvents = evts
+					brief.RecentEvents = sanitizeEventsForAgent(evts, visibleNodeIDs)
 				}
 			}
 			krs = append(krs, brief)
@@ -1953,21 +1990,22 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 			}
 			assignedToMe := assignedObjIDs[child.ID]
 			sub := model.AgentSubObjective{
-				ID:            child.ID,
-				Title:         child.Title,
-				Description:   child.Description,
-				Priority:      child.Priority,
-				Status:        child.Status,
-				AssignedToMe:  assignedToMe,
-				Assignees:     assignmentHandleNames(child.Assignments),
-				ActiveKRs:     childKRs,
-				SubObjectives: childSubs,
-				LatestCheckin: myLatestMap[child.ID],
+				ID:             child.ID,
+				Title:          child.Title,
+				Description:    child.Description,
+				Priority:       child.Priority,
+				Status:         child.Status,
+				EffectiveUntil: child.EffectiveUntil,
+				AssignedToMe:   assignedToMe,
+				Assignees:      assignmentHandleNames(child.Assignments),
+				ActiveKRs:      childKRs,
+				SubObjectives:  childSubs,
+				LatestCheckin:  myLatestMap[child.ID],
 			}
 			if assignedToMe {
 				sub.AssignedByName = s.assignedByNameForAgent(ctx, child.ID, agentID)
 				if evts, err := s.ListNodeEvents(ctx, child.ID, 3); err == nil {
-					sub.RecentEvents = evts
+					sub.RecentEvents = sanitizeEventsForAgent(evts, visibleNodeIDs)
 				}
 			}
 			subs = append(subs, sub)
@@ -1977,7 +2015,7 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 
 	// 1. Aligned Objectives (with full subtree: direct active KRs + all descendant Sub-Objectives and their KRs)
 	for _, n := range assignedObjNodes {
-		if hasAssignedAncestor(n.ID) {
+		if hasReachableAssignedAncestor(n.ID) {
 			continue
 		}
 		ancestors := buildAncestorRefsWithSharedKRs(byID, childrenByParent, n.ID, includeArchived, true)
@@ -1991,7 +2029,7 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 			Ancestors:      ancestors,
 			ActiveKRs:      activeKRs,
 			SubObjectives:  subObjectives,
-			RecentEvents:   evts,
+			RecentEvents:   sanitizeEventsForAgent(evts, visibleNodeIDs),
 			LatestCheckin:  myLatestMap[n.ID],
 		})
 	}
@@ -2008,12 +2046,119 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 			Node:           *k,
 			AssignedByName: s.assignedByNameForAgent(ctx, k.ID, agentID),
 			Ancestors:      ancestors,
-			RecentEvents:   evts,
+			RecentEvents:   sanitizeEventsForAgent(evts, visibleNodeIDs),
 			LatestCheckin:  myLatestMap[k.ID],
 		})
 	}
 
 	return objectives, standaloneKRs, nil
+}
+
+func sanitizeEventsForAgent(evts []model.NodeEvent, visibleNodeIDs map[string]bool) []model.NodeEvent {
+	if len(evts) == 0 {
+		return evts
+	}
+	out := make([]model.NodeEvent, len(evts))
+	for i, ev := range evts {
+		switch ev.EventType {
+		case model.EventCreated:
+			var detail map[string]any
+			if err := json.Unmarshal([]byte(ev.DetailJSON), &detail); err == nil {
+				parentID, _ := detail["parent_id"].(string)
+				childID, _ := detail["child_id"].(string)
+				modified := false
+				if parentID != "" && !visibleNodeIDs[parentID] {
+					delete(detail, "parent_id")
+					title, _ := detail["title"].(string)
+					nodeType, _ := detail["node_type"].(string)
+					if title != "" && nodeType != "" {
+						ev.Summary = fmt.Sprintf("Created %s %q", nodeTypeLabel(model.NodeType(nodeType)), title)
+					} else if idx := strings.Index(ev.Summary, " under "); idx > 0 {
+						ev.Summary = ev.Summary[:idx]
+					}
+					modified = true
+				}
+				if childID != "" && !visibleNodeIDs[childID] {
+					delete(detail, "child_id")
+					if idx := strings.Index(ev.Summary, " above "); idx > 0 {
+						ev.Summary = ev.Summary[:idx]
+					}
+					modified = true
+				}
+				if modified {
+					if b, err := json.Marshal(detail); err == nil {
+						ev.DetailJSON = string(b)
+					} else {
+						ev.DetailJSON = "{}"
+					}
+				}
+			}
+		case model.EventParentChanged:
+			var detail map[string]any
+			if err := json.Unmarshal([]byte(ev.DetailJSON), &detail); err != nil {
+				ev.Summary = "Parent changed"
+				ev.DetailJSON = "{}"
+				out[i] = ev
+				continue
+			}
+			oldID, _ := detail["old_parent_id"].(string)
+			newID, _ := detail["new_parent_id"].(string)
+			oldPath, _ := detail["old_path"].(string)
+			newPath, _ := detail["new_path"].(string)
+			canSeeOld := oldID == "" || visibleNodeIDs[oldID]
+			canSeeNew := newID == "" || visibleNodeIDs[newID]
+			if !canSeeOld || !canSeeNew {
+				switch {
+				case canSeeNew:
+					if newPath != "" && newPath != "top-level" {
+						ev.Summary = fmt.Sprintf("Moved under %q", newPath)
+					} else {
+						ev.Summary = "Moved to top-level"
+					}
+					delete(detail, "old_parent_id")
+					delete(detail, "old_path")
+				case canSeeOld:
+					if oldPath != "" && oldPath != "top-level" {
+						ev.Summary = fmt.Sprintf("Moved out of %q", oldPath)
+					} else {
+						ev.Summary = "Moved from top-level"
+					}
+					delete(detail, "new_parent_id")
+					delete(detail, "new_path")
+				default:
+					ev.Summary = "Parent changed"
+					detail = map[string]any{}
+				}
+				if b, err := json.Marshal(detail); err == nil {
+					ev.DetailJSON = string(b)
+				} else {
+					ev.DetailJSON = "{}"
+				}
+			}
+		case model.EventChildRemoved:
+			var detail map[string]any
+			if err := json.Unmarshal([]byte(ev.DetailJSON), &detail); err == nil {
+				if newID, _ := detail["new_parent_id"].(string); newID != "" && !visibleNodeIDs[newID] {
+					delete(detail, "new_parent_id")
+					if b, err := json.Marshal(detail); err == nil {
+						ev.DetailJSON = string(b)
+					}
+				}
+			}
+		case model.EventChildAdded:
+			var detail map[string]any
+			if err := json.Unmarshal([]byte(ev.DetailJSON), &detail); err == nil {
+				if oldID, _ := detail["old_parent_id"].(string); oldID != "" && !visibleNodeIDs[oldID] {
+					delete(detail, "old_parent_id")
+					if b, err := json.Marshal(detail); err == nil {
+						ev.DetailJSON = string(b)
+					}
+				}
+			}
+		}
+		out[i] = ev
+	}
+	return out
 }
 
 func (s *SQLiteStore) assignedByNameForAgent(ctx context.Context, nodeID, agentID string) string {

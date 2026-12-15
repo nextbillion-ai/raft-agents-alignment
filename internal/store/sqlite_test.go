@@ -600,6 +600,7 @@ func TestSubtreeEdgeCasesInactiveIntermediateDeepNestingMetadataAndScopedMoves(t
 
 	// 2. Preserve assignment metadata (AssignedByName, EffectiveUntil, RecentEvents) for nested directly assigned nodes
 	deadline := "2026-12-31"
+	objDeadline := "2026-11-30"
 	krFocused, _, _ := st.CreateNode(ctx, CreateNodeInput{
 		ParentID:       &oMovable.ID,
 		NodeType:       model.NodeTypeKR,
@@ -608,7 +609,10 @@ func TestSubtreeEdgeCasesInactiveIntermediateDeepNestingMetadataAndScopedMoves(t
 		AssigneeIDs:    []string{"ag-root"},
 	}, admin)
 	assignRootAndM := []string{"ag-m", "ag-root"}
-	_, _, _ = st.UpdateNode(ctx, oMovable.ID, UpdateNodeInput{AssigneeIDs: &assignRootAndM}, admin)
+	_, _, _ = st.UpdateNode(ctx, oMovable.ID, UpdateNodeInput{
+		EffectiveUntil: &objDeadline,
+		AssigneeIDs:    &assignRootAndM,
+	}, admin)
 
 	// 3. Archiving intermediate oBranchB must keep active descendants (oMovable, krFocused) visible to ag-root
 	archived := model.StatusArchived
@@ -630,8 +634,8 @@ func TestSubtreeEdgeCasesInactiveIntermediateDeepNestingMetadataAndScopedMoves(t
 		t.Fatalf("expected archived intermediate oBranchB carrying active oMovable, got %+v", objs[0].SubObjectives)
 	}
 	nestedMovable := foundBranchB.SubObjectives[0]
-	if !nestedMovable.AssignedToMe || nestedMovable.AssignedByName != "alice" || len(nestedMovable.RecentEvents) == 0 {
-		t.Fatalf("expected nested assigned Objective metadata preserved, got %+v", nestedMovable)
+	if !nestedMovable.AssignedToMe || nestedMovable.AssignedByName != "alice" || nestedMovable.EffectiveUntil == nil || *nestedMovable.EffectiveUntil != objDeadline || len(nestedMovable.RecentEvents) == 0 {
+		t.Fatalf("expected nested assigned Objective metadata + EffectiveUntil preserved, got %+v", nestedMovable)
 	}
 	if len(nestedMovable.ActiveKRs) != 1 || nestedMovable.ActiveKRs[0].ID != krFocused.ID {
 		t.Fatalf("expected krFocused under nestedMovable, got %+v", nestedMovable.ActiveKRs)
@@ -683,5 +687,61 @@ func TestSubtreeEdgeCasesInactiveIntermediateDeepNestingMetadataAndScopedMoves(t
 	deepFound := findSub(objs[0].SubObjectives, deepLeafID)
 	if deepFound == nil || !deepFound.AssignedToMe {
 		t.Fatalf("expected depth-23 assigned Objective %s to remain visible in subtree", deepLeafID)
+	}
+
+	// 5. Sanitize KR parent_changed history so moving a KR from Branch A -> Branch B does not leak Branch A to ag-b
+	activeStatus := model.StatusActive
+	_, _, _ = st.UpdateNode(ctx, oBranchB.ID, UpdateNodeInput{Status: &activeStatus}, admin)
+	krMoved, _, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oBranchA.ID, NodeType: model.NodeTypeKR, Title: "Portable KR",
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode krMoved: %v", err)
+	}
+	assignB := []string{"ag-b"}
+	_, _, err = st.UpdateNode(ctx, krMoved.ID, UpdateNodeInput{
+		ParentID:    &oBranchB.ID,
+		AssigneeIDs: &assignB,
+	}, admin)
+	if err != nil {
+		t.Fatalf("move krMoved to oBranchB: %v", err)
+	}
+	bObjs, _, err := st.GetAgentOKRs(ctx, "ag-b", false)
+	if err != nil || len(bObjs) != 1 || len(bObjs[0].ActiveKRs) != 1 {
+		t.Fatalf("GetAgentOKRs ag-b: err=%v objs=%+v", err, bObjs)
+	}
+	for _, ev := range bObjs[0].ActiveKRs[0].RecentEvents {
+		if strings.Contains(ev.Summary, "Secret Branch A") || strings.Contains(ev.DetailJSON, oBranchA.ID) || strings.Contains(ev.DetailJSON, "Secret Branch A") {
+			t.Fatalf("ag-b KR recent event leaked opposite branch A: %+v", ev)
+		}
+	}
+	for _, ev := range bObjs[0].RecentEvents {
+		if strings.Contains(ev.DetailJSON, oBranchA.ID) {
+			t.Fatalf("ag-b Objective child_added detail leaked opposite branch A ID: %+v", ev)
+		}
+	}
+
+	// 6. Keep assigned Objective visible when a KR sits between two Objectives assigned to the same agent
+	oUnderKR, _, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID:    &krMoved.ID,
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Objective Under KR",
+		AssigneeIDs: []string{"ag-b"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oUnderKR: %v", err)
+	}
+	bObjs, _, err = st.GetAgentOKRs(ctx, "ag-b", false)
+	if err != nil {
+		t.Fatalf("GetAgentOKRs ag-b with KR-parented Objective: %v", err)
+	}
+	foundUnderKR := false
+	for _, o := range bObjs {
+		if o.Node.ID == oUnderKR.ID {
+			foundUnderKR = true
+		}
+	}
+	if !foundUnderKR {
+		t.Fatalf("expected KR-parented assigned Objective %s to remain visible in AlignedObjectives, got %+v", oUnderKR.ID, bObjs)
 	}
 }

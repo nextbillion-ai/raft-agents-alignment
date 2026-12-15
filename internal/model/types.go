@@ -207,6 +207,7 @@ type AgentSubObjective struct {
 	Description    string              `json:"description,omitempty"`
 	Priority       Priority            `json:"priority"`
 	Status         NodeStatus          `json:"status"`
+	EffectiveUntil *string             `json:"effective_until,omitempty"`
 	AssignedToMe   bool                `json:"assigned_to_me,omitempty"`
 	AssignedByName string              `json:"assigned_by_name,omitempty"`
 	Assignees      []string            `json:"assignees,omitempty"`
