@@ -276,4 +276,55 @@ describe('App status filter switching', () => {
     const krRow = (await screen.findByText('Completed Focus KR')).closest('[role="button"]') as HTMLElement;
     expect(within(krRow).getByText('★ FOCUS')).toBeInTheDocument();
   });
+
+  it('adopts a teammate rename returned by the follow-up tree refresh right after a title PATCH', async () => {
+    const user = userEvent.setup();
+    const initialObj = makeNode({ id: 'obj-1', title: 'Original Title', description: 'Old desc' });
+    const savedByMe = makeNode({ ...initialObj, title: 'My Saved Title' });
+    const renamedByTeammate = makeNode({ ...initialObj, title: 'Teammate Newer Title' });
+
+    let treeCalls = 0;
+    vi.spyOn(api, 'me').mockResolvedValue({ principal: makePrincipal(), can_edit: true });
+    vi.spyOn(api, 'dashboard').mockResolvedValue(makeDashboard({ tree: [initialObj] }));
+    vi.spyOn(api, 'settings').mockResolvedValue(makeSettings());
+    vi.spyOn(api, 'dispatchLogs').mockResolvedValue({ logs: [] });
+    vi.spyOn(api, 'pendingNotifications').mockResolvedValue({
+      pending_agents: 0,
+      pending_changes: 0,
+      seconds_remaining: 0,
+    });
+    vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
+    vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });
+    vi.spyOn(api, 'tree').mockImplementation(() => {
+      treeCalls++;
+      if (treeCalls === 1) return Promise.resolve({ tree: [initialObj] });
+      return Promise.resolve({ tree: [renamedByTeammate] });
+    });
+
+    const updateSpy = vi
+      .spyOn(api, 'updateNode')
+      .mockResolvedValueOnce(savedByMe)
+      .mockResolvedValueOnce(makeNode({ ...renamedByTeammate, description: 'New desc' }));
+
+    renderWithProviders(<App />);
+    await user.click(await screen.findByText('Original Title'));
+
+    const titleInput = await screen.findByDisplayValue('Original Title');
+    await user.clear(titleInput);
+    await user.type(titleInput, 'My Saved Title');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Teammate Newer Title')).toBeInTheDocument();
+    });
+
+    const descInput = screen.getByDisplayValue('Old desc');
+    await user.clear(descInput);
+    await user.type(descInput, 'New desc');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenNthCalledWith(2, 'obj-1', { description: 'New desc' });
+    });
+  });
 });

@@ -165,6 +165,127 @@ describe('NodeInspector', () => {
     });
   });
 
+  it('adopts a teammate rename arriving in the same render after a title PATCH commits', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
+    vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });
+
+    const initialNode = makeNode({ id: 'obj-1', title: 'Initial', description: 'Old desc' });
+    const savedByMe = makeNode({ ...initialNode, title: 'Saved By Me' });
+    const renamedByTeammate = makeNode({ ...initialNode, title: 'Renamed By Teammate' });
+
+    let rerenderInspector!: (nextNode: typeof initialNode) => void;
+    const onUpdateNode = vi.fn().mockImplementation(async (_id, payload) => {
+      if (payload.title) {
+        // Simulate follow-up GET with teammate's newer title landing before React renders savedByMe
+        rerenderInspector(renamedByTeammate);
+        return savedByMe;
+      }
+      return makeNode({ ...renamedByTeammate, description: String(payload.description ?? '') });
+    });
+
+    const { rerender } = renderWithProviders(
+      <NodeInspector
+        node={initialNode}
+        allNodesFlat={[initialNode]}
+        agents={[]}
+        canEdit
+        activeTab="details"
+        onUpdateNode={onUpdateNode}
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+        onOpenCreate={vi.fn()}
+        onRequestDelete={vi.fn()}
+      />,
+    );
+    rerenderInspector = (nextNode) =>
+      rerender(
+        <NodeInspector
+          node={nextNode}
+          allNodesFlat={[nextNode]}
+          agents={[]}
+          canEdit
+          activeTab="details"
+          onUpdateNode={onUpdateNode}
+          onClose={vi.fn()}
+          onUpdated={vi.fn()}
+          onOpenCreate={vi.fn()}
+          onRequestDelete={vi.fn()}
+        />,
+      );
+
+    const titleInput = screen.getByDisplayValue('Initial');
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Saved By Me');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Renamed By Teammate')).toBeInTheDocument();
+    });
+
+    const descInput = screen.getByDisplayValue('Old desc');
+    await user.clear(descInput);
+    await user.type(descInput, 'Fresh desc');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(onUpdateNode).toHaveBeenNthCalledWith(2, 'obj-1', { description: 'Fresh desc' });
+    });
+  });
+
+  it('normalizes stored descriptions with trailing whitespace so title saves do not overwrite teammate descriptions', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
+    vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });
+
+    const node = makeNode({ id: 'obj-1', title: 'Initial Title', description: 'Stored desc\n' });
+    const onUpdateNode = vi
+      .fn()
+      .mockResolvedValue(makeNode({ ...node, title: 'Updated Title', description: 'Teammate desc' }));
+
+    const { rerender } = renderWithProviders(
+      <NodeInspector
+        node={node}
+        allNodesFlat={[node]}
+        agents={[]}
+        canEdit
+        activeTab="details"
+        onUpdateNode={onUpdateNode}
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+        onOpenCreate={vi.fn()}
+        onRequestDelete={vi.fn()}
+      />,
+    );
+
+    const refreshed = makeNode({ ...node, description: 'Teammate desc' });
+    rerender(
+      <NodeInspector
+        node={refreshed}
+        allNodesFlat={[refreshed]}
+        agents={[]}
+        canEdit
+        activeTab="details"
+        onUpdateNode={onUpdateNode}
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+        onOpenCreate={vi.fn()}
+        onRequestDelete={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByDisplayValue('Teammate desc')).toBeInTheDocument();
+
+    const titleInput = screen.getByDisplayValue('Initial Title');
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Updated Title');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(onUpdateNode).toHaveBeenCalledWith('obj-1', { title: 'Updated Title' });
+    });
+  });
+
   it('shows FOCUS badge for a KR whose parent Objective is filtered out using parent_owner_ids', () => {
     vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
     vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });

@@ -171,6 +171,8 @@ export function NodeInspector({
 
   const mountedRef = useRef(true);
   const prevNodeRef = useRef<OKRNode>(node);
+  const latestNodeRef = useRef<OKRNode>(node);
+  latestNodeRef.current = node;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -201,12 +203,12 @@ export function NodeInspector({
     }
 
     const prevParentId = prev.parent_id ?? '';
-    const prevEffectiveUntil = prev.effective_until ?? '';
+    const prevEffectiveUntil = (prev.effective_until ?? '').trim();
     const prevDriveInterval = prev.drive_interval_hours ?? null;
     const prevAssigneeIds = (prev.assignments ?? []).map((a) => a.agent_id);
 
-    setTitle((curr) => (curr.trim() === prev.title ? node.title : curr));
-    setDescription((curr) => (curr.trim() === prev.description ? node.description : curr));
+    setTitle((curr) => (curr.trim() === prev.title.trim() ? node.title : curr));
+    setDescription((curr) => (curr.trim() === prev.description.trim() ? node.description : curr));
     setStatus((curr) => (curr === prev.status ? node.status : curr));
     setParentId((curr) => (curr === prevParentId ? nextParentId : curr));
     setEffectiveUntil((curr) => (curr.trim() === prevEffectiveUntil ? nextEffectiveUntil : curr));
@@ -344,11 +346,11 @@ export function NodeInspector({
   const dirtyPayload = useMemo(() => {
     const payload: Record<string, unknown> = {};
     const trimmedTitle = title.trim();
-    if (trimmedTitle !== node.title) {
+    if (trimmedTitle !== node.title.trim()) {
       payload.title = trimmedTitle;
     }
     const trimmedDescription = description.trim();
-    if (trimmedDescription !== node.description) {
+    if (trimmedDescription !== node.description.trim()) {
       payload.description = trimmedDescription;
     }
     if (status !== node.status) {
@@ -363,7 +365,7 @@ export function NodeInspector({
       }
     }
     const trimmedEffective = effectiveUntil.trim();
-    const serverEffective = node.effective_until ?? '';
+    const serverEffective = (node.effective_until ?? '').trim();
     if (trimmedEffective !== serverEffective) {
       if (trimmedEffective === '') {
         payload.clear_effective = true;
@@ -392,30 +394,67 @@ export function NodeInspector({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEdit || !title.trim() || !isDirty || saving) return;
+    const nodeAtSubmit = node;
     const submittedTitle = title;
     const submittedDescription = description;
+    const submittedStatus = status;
+    const submittedParentId = parentId;
     const submittedDriveInterval = driveInterval;
     const submittedEffectiveUntil = effectiveUntil;
+    const submittedAssigneeIds = assigneeIds;
     const payload = { ...dirtyPayload };
 
     setLocalSaving(true);
     try {
       const updated = onUpdateNode
-        ? await onUpdateNode(node.id, payload)
-        : await api.updateNode(node.id, payload);
+        ? await onUpdateNode(nodeAtSubmit.id, payload)
+        : await api.updateNode(nodeAtSubmit.id, payload);
       if (mountedRef.current) {
-        setTitle((curr) => (curr.trim() === submittedTitle.trim() ? updated.title : curr));
+        const prevBeforeSave = prevNodeRef.current;
+        const target = latestNodeRef.current !== nodeAtSubmit ? latestNodeRef.current : updated;
+        prevNodeRef.current = target;
+        const nextParentId = target.parent_id ?? '';
+        const nextEffectiveUntil = target.effective_until ?? '';
+        const nextDriveInterval = target.drive_interval_hours
+          ? String(target.drive_interval_hours)
+          : '';
+        const nextAssigneeIds = (target.assignments ?? []).map((a) => a.agent_id);
+        const prevAssigneeIds = (prevBeforeSave.assignments ?? []).map((a) => a.agent_id);
+
+        setTitle((curr) =>
+          curr.trim() === submittedTitle.trim() || curr.trim() === prevBeforeSave.title.trim()
+            ? target.title
+            : curr,
+        );
         setDescription((curr) =>
-          curr.trim() === submittedDescription.trim() ? updated.description : curr,
+          curr.trim() === submittedDescription.trim() ||
+          curr.trim() === prevBeforeSave.description.trim()
+            ? target.description
+            : curr,
+        );
+        setStatus((curr) =>
+          curr === submittedStatus || curr === prevBeforeSave.status ? target.status : curr,
+        );
+        setParentId((curr) =>
+          curr === submittedParentId || curr === (prevBeforeSave.parent_id ?? '')
+            ? nextParentId
+            : curr,
         );
         setEffectiveUntil((curr) =>
-          curr.trim() === submittedEffectiveUntil.trim() ? (updated.effective_until ?? '') : curr,
+          curr.trim() === submittedEffectiveUntil.trim() ||
+          curr.trim() === (prevBeforeSave.effective_until ?? '').trim()
+            ? nextEffectiveUntil
+            : curr,
         );
         setDriveInterval((curr) =>
-          normalizeDriveInterval(curr) === normalizeDriveInterval(submittedDriveInterval)
-            ? updated.drive_interval_hours
-              ? String(updated.drive_interval_hours)
-              : ''
+          normalizeDriveInterval(curr) === normalizeDriveInterval(submittedDriveInterval) ||
+          normalizeDriveInterval(curr) === (prevBeforeSave.drive_interval_hours ?? null)
+            ? nextDriveInterval
+            : curr,
+        );
+        setAssigneeIds((curr) =>
+          sameIDSet(curr, submittedAssigneeIds) || sameIDSet(curr, prevAssigneeIds)
+            ? nextAssigneeIds
             : curr,
         );
       }
