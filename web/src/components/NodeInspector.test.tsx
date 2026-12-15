@@ -321,4 +321,69 @@ describe('NodeInspector', () => {
     expect(within(geoRow).getByText('★ FOCUS')).toBeInTheDocument();
     expect(within(nccRow).queryByText('★ FOCUS')).not.toBeInTheDocument();
   });
+
+  it('preserves agent filter across Inspector tabs and refreshes prioritized agents after saving', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
+    vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });
+
+    const alpha = makeAgent({ agent_id: 'ag-a', agent_name: 'alpha', display_name: 'Alpha Agent' });
+    const zebra = makeAgent({ agent_id: 'ag-z', agent_name: 'zebra', display_name: 'Zebra Agent' });
+    const initialNode = makeNode({
+      id: 'obj-1',
+      title: 'Quality Objective',
+      assignments: [makeAssignment('obj-1', zebra)],
+    });
+
+    const { rerender } = renderWithProviders(
+      <NodeInspector
+        node={initialNode}
+        allNodesFlat={[initialNode]}
+        agents={[alpha, zebra]}
+        canEdit
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+        onOpenCreate={vi.fn()}
+        onRequestDelete={vi.fn()}
+      />,
+    );
+
+    // Switch to Details, type a filter, switch to Check-ins and back -> filter survives
+    await user.click(screen.getByRole('tab', { name: /Details/i }));
+    const search = screen.getByPlaceholderText('Filter agents by name or @handle…');
+    await user.type(search, '@zebra');
+    expect(screen.queryByText('Alpha Agent')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /Check-ins/i }));
+    await user.click(screen.getByRole('tab', { name: /Details/i }));
+    expect(screen.getByDisplayValue('@zebra')).toBeInTheDocument();
+    expect(screen.queryByText('Alpha Agent')).not.toBeInTheDocument();
+
+    // Clear filter: initially Zebra (saved assignee) is pinned above Alpha
+    await user.clear(screen.getByDisplayValue('@zebra'));
+    const beforeLabels = screen.getAllByRole('checkbox').map((cb) => cb.closest('label')!.textContent);
+    expect(beforeLabels[0]).toContain('Zebra Agent');
+
+    // After replacing Zebra with Alpha and saving, Alpha is pinned above Zebra
+    const updatedNode = makeNode({
+      ...initialNode,
+      assignments: [makeAssignment('obj-1', alpha)],
+    });
+    rerender(
+      <NodeInspector
+        node={updatedNode}
+        allNodesFlat={[updatedNode]}
+        agents={[alpha, zebra]}
+        canEdit
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+        onOpenCreate={vi.fn()}
+        onRequestDelete={vi.fn()}
+      />,
+    );
+
+    const afterLabels = screen.getAllByRole('checkbox').map((cb) => cb.closest('label')!.textContent);
+    expect(afterLabels[0]).toContain('Alpha Agent');
+    expect(afterLabels[1]).toContain('Zebra Agent');
+  });
 });
