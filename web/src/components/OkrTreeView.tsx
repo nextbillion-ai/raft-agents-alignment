@@ -52,6 +52,8 @@ interface OkrTreeViewProps {
   onSelectNodeId: (id: string | null) => void;
   createTarget: CreateDialogTarget | null;
   onOpenCreate: (target: CreateDialogTarget | null) => void;
+  pendingSaveNodeIds?: ReadonlySet<string>;
+  onUpdateNode?: (id: string, payload: Record<string, unknown>) => Promise<OKRNode>;
   onChanged: () => void;
 }
 
@@ -121,6 +123,8 @@ export function OkrTreeView({
   onSelectNodeId,
   createTarget,
   onOpenCreate,
+  pendingSaveNodeIds,
+  onUpdateNode,
   onChanged,
 }: OkrTreeViewProps) {
   const [search, setSearch] = useState('');
@@ -166,9 +170,13 @@ export function OkrTreeView({
 
   const quickStatus = async (node: OKRNode, nextStatus: NodeStatus) => {
     try {
-      await api.updateNode(node.id, { status: nextStatus });
+      if (onUpdateNode) {
+        await onUpdateNode(node.id, { status: nextStatus });
+      } else {
+        await api.updateNode(node.id, { status: nextStatus });
+        onChanged();
+      }
       toast.success(`Marked "${node.title}" as ${nextStatus}`);
-      onChanged();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Update failed');
     }
@@ -195,8 +203,10 @@ export function OkrTreeView({
     const isSelected = selectedNodeId === node.id;
     const assignees = node.assignments ?? [];
     const ownOwnerIds = new Set(assignees.map((a) => a.agent_id));
+    const effectiveParentOwnerIds =
+      depth > 0 ? parentOwnerIds : new Set(node.parent_owner_ids ?? []);
     const isFocusKR =
-      node.node_type === 'kr' && assignees.some((a) => parentOwnerIds.has(a.agent_id));
+      node.node_type === 'kr' && assignees.some((a) => effectiveParentOwnerIds.has(a.agent_id));
     const latestCheckins = getNodeLatestCheckins(node);
     const visibleCheckins = latestCheckins.slice(0, 3);
     const hiddenAgentCheckins = Math.max(0, latestCheckins.length - visibleCheckins.length);
@@ -628,12 +638,15 @@ export function OkrTreeView({
 
       {selectedNode && (
         <NodeInspector
+          key={selectedNode.id}
           node={selectedNode}
           allNodesFlat={flatNodes}
           agents={agents}
           canEdit={canEdit}
           activeTab={inspectorTab}
           onTabChange={setInspectorTab}
+          saving={pendingSaveNodeIds?.has(selectedNode.id)}
+          onUpdateNode={onUpdateNode}
           onClose={() => onSelectNodeId(null)}
           onUpdated={onChanged}
           onOpenCreate={(t) => onOpenCreate(t)}

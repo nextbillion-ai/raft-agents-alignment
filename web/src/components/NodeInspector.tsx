@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   AvatarFallback,
@@ -46,6 +46,7 @@ import {
 import type { TimelineItemVariant } from '@botiverse/raft-ui';
 import { ArrowUpRight, Clock, Copy, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../api';
+import { sameIDSet } from '../treeState';
 import type {
   AgentSummary,
   CheckinView,
@@ -69,10 +70,20 @@ interface NodeInspectorProps {
   canEdit: boolean;
   activeTab?: InspectorTab;
   onTabChange?: (tab: InspectorTab) => void;
+  saving?: boolean;
+  onUpdateNode?: (id: string, payload: Record<string, unknown>) => Promise<OKRNode>;
   onClose: () => void;
   onUpdated: () => void;
   onOpenCreate: (target: CreateDialogTarget) => void;
   onRequestDelete: (node: OKRNode) => void;
+}
+
+function normalizeDriveInterval(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (Number.isNaN(parsed) || parsed <= 0) return null;
+  return parsed;
 }
 
 function eventVariant(t: NodeEventType): TimelineItemVariant {
@@ -114,6 +125,8 @@ export function NodeInspector({
   canEdit,
   activeTab,
   onTabChange,
+  saving: externalSaving = false,
+  onUpdateNode,
   onClose,
   onUpdated,
   onOpenCreate,
@@ -145,7 +158,8 @@ export function NodeInspector({
     (node.assignments ?? []).map((a) => a.agent_id),
   );
   const [agentQuery, setAgentQuery] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [localSaving, setLocalSaving] = useState(false);
+  const saving = externalSaving || localSaving;
   const [copyingKRs, setCopyingKRs] = useState(false);
 
   const [checkins, setCheckins] = useState<CheckinView[]>([]);
@@ -155,15 +169,49 @@ export function NodeInspector({
   const [flushingPending, setFlushingPending] = useState(false);
   const [loadingSub, setLoadingSub] = useState(false);
 
+  const mountedRef = useRef(true);
+  const prevNodeRef = useRef<OKRNode>(node);
+
   useEffect(() => {
-    setTitle(node.title);
-    setDescription(node.description);
-    setStatus(node.status);
-    setParentId(node.parent_id ?? '');
-    setEffectiveUntil(node.effective_until ?? '');
-    setDriveInterval(node.drive_interval_hours ? String(node.drive_interval_hours) : '');
-    setAssigneeIds((node.assignments ?? []).map((a) => a.agent_id));
-    setAgentQuery('');
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const prev = prevNodeRef.current;
+    prevNodeRef.current = node;
+
+    const nextParentId = node.parent_id ?? '';
+    const nextEffectiveUntil = node.effective_until ?? '';
+    const nextDriveInterval = node.drive_interval_hours ? String(node.drive_interval_hours) : '';
+    const nextAssigneeIds = (node.assignments ?? []).map((a) => a.agent_id);
+
+    if (prev.id !== node.id) {
+      setTitle(node.title);
+      setDescription(node.description);
+      setStatus(node.status);
+      setParentId(nextParentId);
+      setEffectiveUntil(nextEffectiveUntil);
+      setDriveInterval(nextDriveInterval);
+      setAssigneeIds(nextAssigneeIds);
+      setAgentQuery('');
+      return;
+    }
+
+    const prevParentId = prev.parent_id ?? '';
+    const prevEffectiveUntil = prev.effective_until ?? '';
+    const prevDriveInterval = prev.drive_interval_hours ? String(prev.drive_interval_hours) : '';
+    const prevAssigneeIds = (prev.assignments ?? []).map((a) => a.agent_id);
+
+    setTitle((curr) => (curr === prev.title ? node.title : curr));
+    setDescription((curr) => (curr === prev.description ? node.description : curr));
+    setStatus((curr) => (curr === prev.status ? node.status : curr));
+    setParentId((curr) => (curr === prevParentId ? nextParentId : curr));
+    setEffectiveUntil((curr) => (curr === prevEffectiveUntil ? nextEffectiveUntil : curr));
+    setDriveInterval((curr) => (curr === prevDriveInterval ? nextDriveInterval : curr));
+    setAssigneeIds((curr) => (sameIDSet(curr, prevAssigneeIds) ? nextAssigneeIds : curr));
   }, [node]);
 
   useEffect(() => {
@@ -260,8 +308,13 @@ export function NodeInspector({
   );
 
   const parentOwnerIds = useMemo(
-    () => new Set((parentNode?.assignments ?? []).map((a) => a.agent_id)),
-    [parentNode],
+    () =>
+      new Set(
+        parentNode
+          ? (parentNode.assignments ?? []).map((a) => a.agent_id)
+          : (node.parent_owner_ids ?? []),
+      ),
+    [parentNode, node.parent_owner_ids],
   );
 
   const parentHasActiveKRs = useMemo(() => {
@@ -282,45 +335,96 @@ export function NodeInspector({
   }, [agents, agentQuery]);
 
   const toggleAgent = (id: string) => {
-    if (!canEdit) return;
+    if (!canEdit || saving) return;
     setAssigneeIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canEdit || !title.trim()) return;
-    setSaving(true);
-    try {
-      const parsedInterval = driveInterval.trim() ? Number(driveInterval.trim()) : null;
-      const payload: Record<string, unknown> = {
-        title: title.trim(),
-        description: description.trim(),
-        status,
-        assignee_ids: assigneeIds,
-      };
+  const dirtyPayload = useMemo(() => {
+    const payload: Record<string, unknown> = {};
+    const trimmedTitle = title.trim();
+    if (trimmedTitle !== node.title) {
+      payload.title = trimmedTitle;
+    }
+    const trimmedDescription = description.trim();
+    if (trimmedDescription !== node.description) {
+      payload.description = trimmedDescription;
+    }
+    if (status !== node.status) {
+      payload.status = status;
+    }
+    const serverParentId = node.parent_id ?? '';
+    if (parentId !== serverParentId) {
       if (node.node_type === 'objective' && parentId === '') {
         payload.clear_parent = true;
-      } else if (parentId !== (node.parent_id ?? '')) {
+      } else if (parentId !== '') {
         payload.parent_id = parentId;
       }
-      if (effectiveUntil.trim() === '') {
+    }
+    const trimmedEffective = effectiveUntil.trim();
+    const serverEffective = node.effective_until ?? '';
+    if (trimmedEffective !== serverEffective) {
+      if (trimmedEffective === '') {
         payload.clear_effective = true;
       } else {
-        payload.effective_until = effectiveUntil.trim();
+        payload.effective_until = trimmedEffective;
       }
-      if (parsedInterval === null || Number.isNaN(parsedInterval) || parsedInterval <= 0) {
+    }
+    const nextInterval = normalizeDriveInterval(driveInterval);
+    const serverInterval = node.drive_interval_hours ?? null;
+    if (nextInterval !== serverInterval) {
+      if (nextInterval === null) {
         payload.clear_drive_interval = true;
       } else {
-        payload.drive_interval_hours = parsedInterval;
+        payload.drive_interval_hours = nextInterval;
       }
+    }
+    const serverAssigneeIds = (node.assignments ?? []).map((a) => a.agent_id);
+    if (!sameIDSet(assigneeIds, serverAssigneeIds)) {
+      payload.assignee_ids = assigneeIds;
+    }
+    return payload;
+  }, [title, description, status, parentId, effectiveUntil, driveInterval, assigneeIds, node]);
 
-      await api.updateNode(node.id, payload);
+  const isDirty = Object.keys(dirtyPayload).length > 0;
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit || !title.trim() || !isDirty || saving) return;
+    const submittedTitle = title;
+    const submittedDescription = description;
+    const submittedDriveInterval = driveInterval;
+    const submittedEffectiveUntil = effectiveUntil;
+    const payload = { ...dirtyPayload };
+
+    setLocalSaving(true);
+    try {
+      const updated = onUpdateNode
+        ? await onUpdateNode(node.id, payload)
+        : await api.updateNode(node.id, payload);
+      if (mountedRef.current) {
+        setTitle((curr) => (curr === submittedTitle ? updated.title : curr));
+        setDescription((curr) => (curr === submittedDescription ? updated.description : curr));
+        setEffectiveUntil((curr) =>
+          curr === submittedEffectiveUntil ? (updated.effective_until ?? '') : curr,
+        );
+        setDriveInterval((curr) =>
+          curr === submittedDriveInterval
+            ? updated.drive_interval_hours
+              ? String(updated.drive_interval_hours)
+              : ''
+            : curr,
+        );
+      }
       toast.success('Changes saved');
-      onUpdated();
+      if (!onUpdateNode) {
+        onUpdated();
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Save failed');
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setLocalSaving(false);
+      }
     }
   };
 
@@ -559,7 +663,7 @@ export function NodeInspector({
                             className="flex cursor-pointer items-center gap-2.5 px-3 py-2 hover:bg-fill-cell-hover"
                           >
                             <Checkbox
-                              disabled={!canEdit}
+                              disabled={!canEdit || saving}
                               checked={checked}
                               onCheckedChange={() => toggleAgent(ag.agent_id)}
                             />
@@ -601,7 +705,13 @@ export function NodeInspector({
                       <Trash2 className="size-3.5" />
                       Delete
                     </Button>
-                    <Button type="submit" variant="primary" size="sm" loading={saving}>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      loading={saving}
+                      disabled={!isDirty || !title.trim()}
+                    >
                       Save changes
                     </Button>
                   </div>

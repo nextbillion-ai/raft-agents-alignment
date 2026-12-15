@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, screen } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { api } from './api';
 import App from './App';
-import { makeDashboard, makeNode, makePrincipal, makeSettings } from './test/fixtures';
+import { makeAgent, makeAssignment, makeDashboard, makeNode, makePrincipal, makeSettings } from './test/fixtures';
 import { renderWithProviders } from './test/render';
 import type { OKRNode } from './types';
 
@@ -105,5 +105,175 @@ describe('App status filter switching', () => {
 
     await user.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('Completed Objective')).toBeInTheDocument();
+  });
+
+  it('isolates form state across node switches and keeps pending saves locked per node', async () => {
+    const user = userEvent.setup();
+    const objA = makeNode({ id: 'obj-a', title: 'Objective A', description: 'Desc A' });
+    const objB = makeNode({ id: 'obj-b', title: 'Objective B', description: 'Desc B' });
+
+    let currentObjA = objA;
+    let currentObjB = objB;
+    vi.spyOn(api, 'me').mockResolvedValue({ principal: makePrincipal(), can_edit: true });
+    vi.spyOn(api, 'dashboard').mockImplementation(() =>
+      Promise.resolve(makeDashboard({ tree: [currentObjA, currentObjB] })),
+    );
+    vi.spyOn(api, 'tree').mockImplementation(() =>
+      Promise.resolve({ tree: [currentObjA, currentObjB] }),
+    );
+    vi.spyOn(api, 'settings').mockResolvedValue(makeSettings());
+    vi.spyOn(api, 'dispatchLogs').mockResolvedValue({ logs: [] });
+    vi.spyOn(api, 'pendingNotifications').mockResolvedValue({
+      pending_agents: 0,
+      pending_changes: 0,
+      seconds_remaining: 0,
+    });
+    vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
+    vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });
+
+    const saveADeferred = createDeferred<OKRNode>();
+    const saveBDeferred = createDeferred<OKRNode>();
+    const updateSpy = vi.spyOn(api, 'updateNode').mockImplementation((id) => {
+      if (id === 'obj-a') return saveADeferred.promise;
+      return saveBDeferred.promise;
+    });
+
+    renderWithProviders(<App />);
+    expect(await screen.findByText('Objective A')).toBeInTheDocument();
+
+    // Edit and start saving Objective A
+    await user.click(screen.getByText('Objective A'));
+    const titleA = await screen.findByDisplayValue('Objective A');
+    await user.clear(titleA);
+    await user.type(titleA, 'Objective A Saved');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(updateSpy).toHaveBeenCalledWith('obj-a', { title: 'Objective A Saved' });
+
+    // Switch to Objective B while A is pending, start saving B too
+    await user.click(screen.getByText('Objective B'));
+    const titleB = await screen.findByDisplayValue('Objective B');
+    await user.clear(titleB);
+    await user.type(titleB, 'Objective B Saved');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(updateSpy).toHaveBeenCalledWith('obj-b', { title: 'Objective B Saved' });
+
+    // Resolve A while viewing B -> B's form must stay intact!
+    await act(async () => {
+      currentObjA = makeNode({ ...objA, title: 'Objective A Saved' });
+      saveADeferred.resolve(currentObjA);
+      await Promise.resolve();
+    });
+    expect(screen.getByDisplayValue('Objective B Saved')).toBeInTheDocument();
+
+    // Switch back to A -> reflects saved title immediately, while B remains locked when revisited
+    await user.click(await screen.findByText('Objective A Saved'));
+    expect(await screen.findByDisplayValue('Objective A Saved')).toBeInTheDocument();
+
+    await user.click(screen.getByText('Objective B'));
+    const descB = await screen.findByDisplayValue('Desc B');
+    await user.type(descB, ' extra');
+    // Even with a dirty edit, B stays locked while its prior save is still pending
+    const saveBBtn = screen.getByRole('button', { name: /Save changes/i });
+    expect(saveBBtn).toHaveAttribute('data-loading', 'true');
+    await user.click(saveBBtn);
+    expect(updateSpy).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      currentObjB = makeNode({ ...objB, title: 'Objective B Saved' });
+      saveBDeferred.resolve(currentObjB);
+      await Promise.resolve();
+    });
+  });
+
+  it('keeps cleared check-in interval empty across immediate follow-up edits before tree refresh returns', async () => {
+    const user = userEvent.setup();
+    const obj = makeNode({
+      id: 'obj-1',
+      title: 'CICD Objective',
+      description: 'Initial desc',
+      drive_interval_hours: 24,
+    });
+
+    vi.spyOn(api, 'me').mockResolvedValue({ principal: makePrincipal(), can_edit: true });
+    vi.spyOn(api, 'dashboard').mockResolvedValue(makeDashboard({ tree: [obj] }));
+    vi.spyOn(api, 'settings').mockResolvedValue(makeSettings());
+    vi.spyOn(api, 'dispatchLogs').mockResolvedValue({ logs: [] });
+    vi.spyOn(api, 'pendingNotifications').mockResolvedValue({
+      pending_agents: 0,
+      pending_changes: 0,
+      seconds_remaining: 0,
+    });
+    vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
+    vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });
+
+    let treeCall = 0;
+    const delayedRefresh = createDeferred<{ tree: OKRNode[] }>();
+    vi.spyOn(api, 'tree').mockImplementation(() => {
+      treeCall++;
+      if (treeCall === 1) return Promise.resolve({ tree: [obj] });
+      return delayedRefresh.promise;
+    });
+
+    const clearedNode = makeNode({ ...obj, drive_interval_hours: null });
+    const updateSpy = vi
+      .spyOn(api, 'updateNode')
+      .mockResolvedValueOnce(clearedNode)
+      .mockResolvedValueOnce(makeNode({ ...clearedNode, description: 'New desc' }));
+
+    renderWithProviders(<App />);
+    await user.click(await screen.findByText('CICD Objective'));
+
+    const intervalInput = await screen.findByDisplayValue('24');
+    await user.clear(intervalInput);
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenNthCalledWith(1, 'obj-1', { clear_drive_interval: true });
+    });
+
+    // Before the delayed GET /api/tree returns, edit description and save again
+    const descInput = screen.getByDisplayValue('Initial desc');
+    await user.clear(descInput);
+    await user.type(descInput, 'New desc');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenNthCalledWith(2, 'obj-1', { description: 'New desc' });
+    });
+  });
+
+  it('preserves FOCUS badge on Completed tab when active parent Objective is filtered out', async () => {
+    const user = userEvent.setup();
+    const geo = makeAgent({ agent_id: 'ag-geo', agent_name: 'geo-engineer', display_name: 'Geo Engineer' });
+    const activeObj = makeNode({ id: 'obj-1', title: 'Active Parent', assignments: [makeAssignment('obj-1', geo)] });
+    const completedKR = makeNode({
+      id: 'kr-done',
+      parent_id: 'obj-1',
+      node_type: 'kr',
+      status: 'completed',
+      title: 'Completed Focus KR',
+      assignments: [makeAssignment('kr-done', geo)],
+      parent_owner_ids: ['ag-geo'],
+    });
+
+    vi.spyOn(api, 'me').mockResolvedValue({ principal: makePrincipal(), can_edit: true });
+    vi.spyOn(api, 'dashboard').mockResolvedValue(makeDashboard({ tree: [activeObj], agents: [geo] }));
+    vi.spyOn(api, 'settings').mockResolvedValue(makeSettings());
+    vi.spyOn(api, 'dispatchLogs').mockResolvedValue({ logs: [] });
+    vi.spyOn(api, 'pendingNotifications').mockResolvedValue({
+      pending_agents: 0,
+      pending_changes: 0,
+      seconds_remaining: 0,
+    });
+    vi.spyOn(api, 'tree').mockImplementation((status = 'active') =>
+      Promise.resolve({ tree: status === 'completed' ? [completedKR] : [activeObj] }),
+    );
+
+    renderWithProviders(<App />);
+    expect(await screen.findByText('Active Parent')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Completed' }));
+    const krRow = (await screen.findByText('Completed Focus KR')).closest('[role="button"]') as HTMLElement;
+    expect(within(krRow).getByText('★ FOCUS')).toBeInTheDocument();
   });
 });
