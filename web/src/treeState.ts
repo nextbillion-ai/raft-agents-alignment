@@ -98,3 +98,39 @@ export function sameIDSet(a: readonly string[], b: readonly string[]): boolean {
   }
   return true;
 }
+
+/**
+ * Rebases local checkbox edits (`curr` relative to `prev`) onto a newer server
+ * ID list (`next`), preserving additions (`curr \ prev`) and removals
+ * (`prev \ curr`) without overwriting concurrent server-side changes in `next`.
+ */
+export function rebaseIDSet(
+  curr: readonly string[],
+  prev: readonly string[],
+  next: readonly string[],
+): string[] {
+  const currSet = new Set(curr);
+  const prevSet = new Set(prev);
+  const removed = new Set<string>();
+  for (const id of prevSet) {
+    if (!currSet.has(id)) {
+      removed.add(id);
+    }
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const id of next) {
+    if (!removed.has(id) && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  for (const id of curr) {
+    if (!prevSet.has(id) && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}

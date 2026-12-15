@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeAgent, makeAssignment, makeNode } from './test/fixtures';
-import { patchNodeInTree, sameIDSet } from './treeState';
+import { patchNodeInTree, rebaseIDSet, sameIDSet } from './treeState';
 
 describe('treeState', () => {
   it('replaces cleared nullable and slice fields without reviving stale values and preserves children', () => {
@@ -137,5 +137,19 @@ describe('treeState', () => {
     expect(sameIDSet(['a', 'b'], ['b', 'a'])).toBe(true);
     expect(sameIDSet(['a', 'a'], ['a'])).toBe(true);
     expect(sameIDSet(['a', 'b'], ['a'])).toBe(false);
+  });
+
+  it('rebases local additions and removals onto a newer server ID list', () => {
+    // Clean draft adopts server additions & removals
+    expect(rebaseIDSet(['a'], ['a'], ['a', 'b'])).toEqual(['a', 'b']);
+    expect(rebaseIDSet(['a', 'b'], ['a', 'b'], ['b'])).toEqual(['b']);
+    // Local addition + server addition preserves both
+    expect(rebaseIDSet(['a', 'c'], ['a'], ['a', 'b'])).toEqual(['a', 'b', 'c']);
+    // Local removal + server addition preserves server addition while keeping local removal
+    expect(rebaseIDSet([], ['a'], ['a', 'b'])).toEqual(['b']);
+    // Local addition + server removal of untouched ID preserves both
+    expect(rebaseIDSet(['a', 'c'], ['a'], ['b'])).toEqual(['b', 'c']);
+    // Overlapping local and server additions stay deduplicated
+    expect(rebaseIDSet(['a', 'b'], ['a'], ['a', 'b'])).toEqual(['a', 'b']);
   });
 });

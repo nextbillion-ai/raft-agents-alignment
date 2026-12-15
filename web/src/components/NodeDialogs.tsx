@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -10,6 +10,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
+  Badge,
   Button,
   Dialog,
   DialogBody,
@@ -28,6 +29,7 @@ import {
   toast,
 } from '@botiverse/raft-ui';
 import { api } from '../api';
+import { rebaseIDSet, sameIDSet } from '../treeState';
 import type { AgentSummary, NodeType, OKRNode } from '../types';
 import { AgentPicker } from './AgentPicker';
 
@@ -249,5 +251,219 @@ export function DeleteNodeAlert({ node, onClose, onDeleted }: DeleteNodeAlertPro
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+export interface AssignDialogTarget {
+  openId?: number;
+  node: OKRNode;
+  parentOwnerIds: ReadonlySet<string>;
+  triggerEl?: HTMLElement | null;
+}
+
+interface AssignAgentsDialogProps {
+  target: AssignDialogTarget | null;
+  agents: AgentSummary[];
+  saving?: boolean;
+  onUpdateNode?: (id: string, payload: Record<string, unknown>) => Promise<OKRNode>;
+  onClose: () => void;
+  onSuccess: () => void;
+}
+
+function dedupeAssignmentIds(node: OKRNode): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const a of node.assignments ?? []) {
+    if (!seen.has(a.agent_id)) {
+      seen.add(a.agent_id);
+      ids.push(a.agent_id);
+    }
+  }
+  return ids;
+}
+
+export function AssignAgentsDialog({
+  target,
+  agents,
+  saving = false,
+  onUpdateNode,
+  onClose,
+  onSuccess,
+}: AssignAgentsDialogProps) {
+  const [prevTarget, setPrevTarget] = useState<AssignDialogTarget | null>(target);
+  const [activeTarget, setActiveTarget] = useState<AssignDialogTarget | null>(target);
+  const [openSeq, setOpenSeq] = useState(0);
+  const [prevServerIds, setPrevServerIds] = useState<string[]>(() =>
+    target ? dedupeAssignmentIds(target.node) : [],
+  );
+  const [prioritizeIds, setPrioritizeIds] = useState<string[]>(() =>
+    target ? dedupeAssignmentIds(target.node) : [],
+  );
+  const [assigneeIds, setAssigneeIds] = useState<string[]>(() =>
+    target ? dedupeAssignmentIds(target.node) : [],
+  );
+  const [localSubmitting, setLocalSubmitting] = useState(false);
+
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (target) {
+      returnFocusRef.current = target.triggerEl ?? null;
+    }
+  }, [target]);
+
+  if (target !== prevTarget) {
+    setPrevTarget(target);
+    if (target) {
+      const nextServerIds = dedupeAssignmentIds(target.node);
+      const isNewSession =
+        !prevTarget ||
+        target.node.id !== prevTarget.node.id ||
+        (target.openId !== undefined && target.openId !== prevTarget.openId);
+      setActiveTarget(target);
+      setPrevServerIds(nextServerIds);
+      if (isNewSession) {
+        setOpenSeq((s) => s + 1);
+        setPrioritizeIds(nextServerIds);
+        setAssigneeIds(nextServerIds);
+      } else {
+        setAssigneeIds(rebaseIDSet(assigneeIds, prevServerIds, nextServerIds));
+      }
+    }
+  }
+
+  const displayTarget = target ?? activeTarget;
+  const serverIds = useMemo(
+    () => (displayTarget ? dedupeAssignmentIds(displayTarget.node) : []),
+    [displayTarget],
+  );
+  const isDirty = useMemo(() => !sameIDSet(assigneeIds, serverIds), [assigneeIds, serverIds]);
+  const submitting = localSubmitting || saving;
+
+  const toggleAgent = (id: string) => {
+    if (submitting) return;
+    setAssigneeIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!target || submitting || submittingRef.current || !isDirty) return;
+    const node = target.node;
+    submittingRef.current = true;
+    setLocalSubmitting(true);
+    try {
+      if (onUpdateNode) {
+        await onUpdateNode(node.id, { assignee_ids: assigneeIds });
+      } else {
+        await api.updateNode(node.id, { assignee_ids: assigneeIds });
+        onSuccess();
+      }
+      toast.success(`Updated aligned agents for "${node.title}"`);
+      if (mountedRef.current) {
+        onClose();
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update assignments');
+    } finally {
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setLocalSubmitting(false);
+      }
+    }
+  };
+
+  const node = displayTarget?.node;
+  const isKR = node?.node_type === 'kr';
+
+  return (
+    <Dialog
+      open={!!target}
+      onOpenChange={(open) => {
+        if (!open && !submitting) onClose();
+      }}
+    >
+      <DialogContent
+        size="md"
+        finalFocus={() => (returnFocusRef.current?.isConnected ? returnFocusRef.current : undefined)}
+      >
+        {node && (
+          <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+            <DialogHeader>
+              <DialogTitle>Assign Agents</DialogTitle>
+              <DialogClose disabled={submitting} />
+            </DialogHeader>
+
+            <DialogBody className="space-y-4">
+              <div className="flex items-center gap-2 rounded-md border border-line-hairline bg-layer-card px-3 py-2">
+                <Badge
+                  appearance="outline"
+                  variant="information"
+                  className="min-w-7 shrink-0 justify-center"
+                >
+                  {isKR ? 'KR' : 'O'}
+                </Badge>
+                <span className="truncate text-sm font-medium text-foreground" title={node.title}>
+                  {node.title}
+                </span>
+              </div>
+
+              <Field>
+                <FieldLabel>Aligned Agents ({assigneeIds.length} selected)</FieldLabel>
+                <FieldDescription>
+                  {helperText(
+                    isKR
+                      ? 'Assigning a KR to an agent who already aligns to its parent Objective marks it as ★ FOCUS.'
+                      : 'Agents assigned to an Objective automatically align to all active KRs under it.',
+                    { why: 'consequence', about: 'agent alignment' },
+                  )}
+                </FieldDescription>
+                <AgentPicker
+                  key={`${node.id}:${openSeq}`}
+                  agents={agents}
+                  extraAgents={node.assignments}
+                  selectedIds={assigneeIds}
+                  prioritizeIds={prioritizeIds}
+                  onToggle={toggleAgent}
+                  focusOwnerIds={displayTarget.parentOwnerIds}
+                  showFocusBadge={isKR}
+                  disabled={submitting}
+                  autoFocusSearch
+                  maxHeightClassName="max-h-64"
+                />
+              </Field>
+            </DialogBody>
+
+            <DialogFooter>
+              <DialogClose
+                disabled={submitting}
+                render={
+                  <Button type="button" variant="outline" size="sm" disabled={submitting}>
+                    Cancel
+                  </Button>
+                }
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                loading={submitting}
+                disabled={!isDirty || submitting}
+              >
+                Save Assignments
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
