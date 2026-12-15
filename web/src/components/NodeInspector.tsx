@@ -155,7 +155,8 @@ export function NodeInspector({
     (node.assignments ?? []).map((a) => a.agent_id),
   );
   const [agentQuery, setAgentQuery] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [savingNodeId, setSavingNodeId] = useState<string | null>(null);
+  const saving = savingNodeId === node.id;
   const [copyingKRs, setCopyingKRs] = useState(false);
 
   const [checkins, setCheckins] = useState<CheckinView[]>([]);
@@ -165,6 +166,8 @@ export function NodeInspector({
   const [flushingPending, setFlushingPending] = useState(false);
   const [loadingSub, setLoadingSub] = useState(false);
   const prevNodeRef = useRef<OKRNode>(node);
+  const currentNodeIdRef = useRef<string>(node.id);
+  currentNodeIdRef.current = node.id;
 
   useEffect(() => {
     const prev = prevNodeRef.current;
@@ -328,25 +331,36 @@ export function NodeInspector({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit || !title.trim()) return;
-    setSaving(true);
+    if (!canEdit || !title.trim() || saving) return;
+    const targetNodeId = node.id;
+    const submittedTitle = title;
+    const submittedDescription = description;
+    const submittedStatus = status;
+    const submittedParentId = parentId;
+    const submittedEffectiveUntil = effectiveUntil;
+    const submittedDriveInterval = driveInterval;
+    const submittedAssigneeIds = assigneeIds;
+
+    setSavingNodeId(targetNodeId);
     try {
-      const parsedInterval = driveInterval.trim() ? Number(driveInterval.trim()) : null;
+      const parsedInterval = submittedDriveInterval.trim()
+        ? Number(submittedDriveInterval.trim())
+        : null;
       const payload: Record<string, unknown> = {
-        title: title.trim(),
-        description: description.trim(),
-        status,
-        assignee_ids: assigneeIds,
+        title: submittedTitle.trim(),
+        description: submittedDescription.trim(),
+        status: submittedStatus,
+        assignee_ids: submittedAssigneeIds,
       };
-      if (node.node_type === 'objective' && parentId === '') {
+      if (node.node_type === 'objective' && submittedParentId === '') {
         payload.clear_parent = true;
-      } else if (parentId !== (node.parent_id ?? '')) {
-        payload.parent_id = parentId;
+      } else if (submittedParentId !== (node.parent_id ?? '')) {
+        payload.parent_id = submittedParentId;
       }
-      if (effectiveUntil.trim() === '') {
+      if (submittedEffectiveUntil.trim() === '') {
         payload.clear_effective = true;
       } else {
-        payload.effective_until = effectiveUntil.trim();
+        payload.effective_until = submittedEffectiveUntil.trim();
       }
       if (parsedInterval === null || Number.isNaN(parsedInterval) || parsedInterval <= 0) {
         payload.clear_drive_interval = true;
@@ -354,21 +368,59 @@ export function NodeInspector({
         payload.drive_interval_hours = parsedInterval;
       }
 
-      const updated = await api.updateNode(node.id, payload);
-      prevNodeRef.current = updated;
-      setTitle(updated.title);
-      setDescription(updated.description);
-      setStatus(updated.status);
-      setParentId(updated.parent_id ?? '');
-      setEffectiveUntil(updated.effective_until ?? '');
-      setDriveInterval(updated.drive_interval_hours ? String(updated.drive_interval_hours) : '');
-      setAssigneeIds((updated.assignments ?? []).map((a) => a.agent_id));
+      const updated = await api.updateNode(targetNodeId, payload);
+      if (currentNodeIdRef.current === targetNodeId) {
+        const prevBeforeSave = prevNodeRef.current;
+        prevNodeRef.current = updated;
+        const prevParentId = prevBeforeSave.parent_id ?? '';
+        const prevEffectiveUntil = prevBeforeSave.effective_until ?? '';
+        const prevDriveInterval = prevBeforeSave.drive_interval_hours
+          ? String(prevBeforeSave.drive_interval_hours)
+          : '';
+        const prevAssigneeIds = (prevBeforeSave.assignments ?? []).map((a) => a.agent_id);
+        const nextParentId = updated.parent_id ?? '';
+        const nextEffectiveUntil = updated.effective_until ?? '';
+        const nextDriveInterval = updated.drive_interval_hours
+          ? String(updated.drive_interval_hours)
+          : '';
+        const nextAssigneeIds = (updated.assignments ?? []).map((a) => a.agent_id);
+
+        setTitle((curr) =>
+          curr === submittedTitle || curr === prevBeforeSave.title ? updated.title : curr,
+        );
+        setDescription((curr) =>
+          curr === submittedDescription || curr === prevBeforeSave.description
+            ? updated.description
+            : curr,
+        );
+        setStatus((curr) =>
+          curr === submittedStatus || curr === prevBeforeSave.status ? updated.status : curr,
+        );
+        setParentId((curr) =>
+          curr === submittedParentId || curr === prevParentId ? nextParentId : curr,
+        );
+        setEffectiveUntil((curr) =>
+          curr === submittedEffectiveUntil || curr === prevEffectiveUntil
+            ? nextEffectiveUntil
+            : curr,
+        );
+        setDriveInterval((curr) =>
+          curr === submittedDriveInterval || curr === prevDriveInterval
+            ? nextDriveInterval
+            : curr,
+        );
+        setAssigneeIds((curr) =>
+          sameIDSet(curr, submittedAssigneeIds) || sameIDSet(curr, prevAssigneeIds)
+            ? nextAssigneeIds
+            : curr,
+        );
+      }
       toast.success('Changes saved');
       onUpdated();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Save failed');
     } finally {
-      setSaving(false);
+      setSavingNodeId((curr) => (curr === targetNodeId ? null : curr));
     }
   };
 
