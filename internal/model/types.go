@@ -188,27 +188,32 @@ type AncestorRef struct {
 }
 
 type AgentKRBrief struct {
-	ID            string       `json:"id"`
-	Title         string       `json:"title"`
-	Description   string       `json:"description,omitempty"`
-	Priority      Priority     `json:"priority"`
-	Status        NodeStatus   `json:"status"`
-	Emphasized    bool         `json:"emphasized"` // true when agent is directly assigned to this KR inside an aligned Objective subtree
-	Assignees     []string     `json:"assignees,omitempty"`
-	LatestCheckin *CheckinView `json:"latest_checkin,omitempty"`
+	ID             string       `json:"id"`
+	Title          string       `json:"title"`
+	Description    string       `json:"description,omitempty"`
+	Priority       Priority     `json:"priority"`
+	Status         NodeStatus   `json:"status"`
+	EffectiveUntil *string      `json:"effective_until,omitempty"`
+	Emphasized     bool         `json:"emphasized"` // true when agent is directly assigned to this KR inside an aligned Objective subtree
+	AssignedByName string       `json:"assigned_by_name,omitempty"`
+	Assignees      []string     `json:"assignees,omitempty"`
+	RecentEvents   []NodeEvent  `json:"recent_events,omitempty"`
+	LatestCheckin  *CheckinView `json:"latest_checkin,omitempty"`
 }
 
 type AgentSubObjective struct {
-	ID            string              `json:"id"`
-	Title         string              `json:"title"`
-	Description   string              `json:"description,omitempty"`
-	Priority      Priority            `json:"priority"`
-	Status        NodeStatus          `json:"status"`
-	AssignedToMe  bool                `json:"assigned_to_me,omitempty"`
-	Assignees     []string            `json:"assignees,omitempty"`
-	ActiveKRs     []AgentKRBrief      `json:"active_krs,omitempty"`
-	SubObjectives []AgentSubObjective `json:"sub_objectives,omitempty"`
-	LatestCheckin *CheckinView        `json:"latest_checkin,omitempty"`
+	ID             string              `json:"id"`
+	Title          string              `json:"title"`
+	Description    string              `json:"description,omitempty"`
+	Priority       Priority            `json:"priority"`
+	Status         NodeStatus          `json:"status"`
+	AssignedToMe   bool                `json:"assigned_to_me,omitempty"`
+	AssignedByName string              `json:"assigned_by_name,omitempty"`
+	Assignees      []string            `json:"assignees,omitempty"`
+	ActiveKRs      []AgentKRBrief      `json:"active_krs,omitempty"`
+	SubObjectives  []AgentSubObjective `json:"sub_objectives,omitempty"`
+	RecentEvents   []NodeEvent         `json:"recent_events,omitempty"`
+	LatestCheckin  *CheckinView        `json:"latest_checkin,omitempty"`
 }
 
 type AgentObjectiveItem struct {

@@ -180,8 +180,20 @@ func RenderMyOKRsText(resp model.MyOKRsResponse) string {
 						focus = "★ FOCUS "
 					}
 					b.WriteString(fmt.Sprintf("  - %s%s (`%s`)%s%s\n", focus, kr.Title, kr.ID, formatStatusSuffix(kr.Status), formatOwnersSuffix(kr.Assignees)))
+					if strings.TrimSpace(kr.AssignedByName) != "" {
+						b.WriteString(fmt.Sprintf("    Assigned by: @%s\n", strings.TrimSpace(kr.AssignedByName)))
+					}
 					if kr.Description != "" {
 						b.WriteString(fmt.Sprintf("    Detail: %s\n", kr.Description))
+					}
+					if kr.EffectiveUntil != nil && *kr.EffectiveUntil != "" {
+						b.WriteString(fmt.Sprintf("    Effective until: %s\n", *kr.EffectiveUntil))
+					}
+					if len(kr.RecentEvents) > 0 {
+						b.WriteString("    Recent evolution:\n")
+						for _, ev := range kr.RecentEvents {
+							b.WriteString(fmt.Sprintf("      - [%s] %s%s\n", shortTime(ev.CreatedAt), ev.Summary, formatActorSuffix(ev.ActorName)))
+						}
 					}
 					if kr.LatestCheckin != nil {
 						b.WriteString(fmt.Sprintf("    Your last check-in: [%s] %s\n", shortDate(kr.LatestCheckin.CreatedAt), singleLineTruncate(kr.LatestCheckin.Content, 300)))
@@ -276,6 +288,9 @@ func renderSubObjectives(b *strings.Builder, subs []model.AgentSubObjective, dep
 			assigned = "★ ASSIGNED "
 		}
 		b.WriteString(fmt.Sprintf("%s- %sObjective: %s (`%s`)%s%s\n", indent, assigned, sub.Title, sub.ID, formatStatusSuffix(sub.Status), formatOwnersSuffix(sub.Assignees)))
+		if strings.TrimSpace(sub.AssignedByName) != "" {
+			b.WriteString(fmt.Sprintf("%sAssigned by: @%s\n", childIndent, strings.TrimSpace(sub.AssignedByName)))
+		}
 		if sub.Description != "" {
 			b.WriteString(fmt.Sprintf("%sDetail: %s\n", childIndent, sub.Description))
 		}
@@ -285,13 +300,31 @@ func renderSubObjectives(b *strings.Builder, subs []model.AgentSubObjective, dep
 				focus = "★ FOCUS "
 			}
 			b.WriteString(fmt.Sprintf("%s- %sKR: %s (`%s`)%s%s\n", childIndent, focus, kr.Title, kr.ID, formatStatusSuffix(kr.Status), formatOwnersSuffix(kr.Assignees)))
+			if strings.TrimSpace(kr.AssignedByName) != "" {
+				b.WriteString(fmt.Sprintf("%s  Assigned by: @%s\n", childIndent, strings.TrimSpace(kr.AssignedByName)))
+			}
 			if kr.Description != "" {
 				b.WriteString(fmt.Sprintf("%s  Detail: %s\n", childIndent, kr.Description))
+			}
+			if kr.EffectiveUntil != nil && *kr.EffectiveUntil != "" {
+				b.WriteString(fmt.Sprintf("%s  Effective until: %s\n", childIndent, *kr.EffectiveUntil))
+			}
+			if len(kr.RecentEvents) > 0 {
+				b.WriteString(fmt.Sprintf("%s  Recent evolution:\n", childIndent))
+				for _, ev := range kr.RecentEvents {
+					b.WriteString(fmt.Sprintf("%s    - [%s] %s%s\n", childIndent, shortTime(ev.CreatedAt), ev.Summary, formatActorSuffix(ev.ActorName)))
+				}
 			}
 			if kr.LatestCheckin != nil {
 				b.WriteString(fmt.Sprintf("%s  Your last check-in: [%s] %s\n", childIndent, shortDate(kr.LatestCheckin.CreatedAt), singleLineTruncate(kr.LatestCheckin.Content, 300)))
 			} else if sub.AssignedToMe || kr.Emphasized {
 				b.WriteString(fmt.Sprintf("%s  Your last check-in: None yet.\n", childIndent))
+			}
+		}
+		if len(sub.RecentEvents) > 0 {
+			b.WriteString(fmt.Sprintf("%sRecent evolution:\n", childIndent))
+			for _, ev := range sub.RecentEvents {
+				b.WriteString(fmt.Sprintf("%s  - [%s] %s%s\n", childIndent, shortTime(ev.CreatedAt), ev.Summary, formatActorSuffix(ev.ActorName)))
 			}
 		}
 		if sub.LatestCheckin != nil {

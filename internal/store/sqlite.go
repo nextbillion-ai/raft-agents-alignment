@@ -396,21 +396,23 @@ func (s *SQLiteStore) buildTreeMaps(ctx context.Context) (byID map[string]*model
 
 func collectSubtreeAssignees(byID map[string]*model.OKRNode, childrenByParent map[string][]*model.OKRNode, rootID string) map[string]bool {
 	out := map[string]bool{}
-	var walk func(id string, depth int)
-	walk = func(id string, depth int) {
-		if depth > 20 {
+	visited := map[string]bool{}
+	var walk func(id string)
+	walk = func(id string) {
+		if visited[id] {
 			return
 		}
+		visited[id] = true
 		if n, ok := byID[id]; ok {
 			for _, a := range n.Assignments {
 				out[a.AgentID] = true
 			}
 		}
 		for _, c := range childrenByParent[id] {
-			walk(c.ID, depth+1)
+			walk(c.ID)
 		}
 	}
-	walk(rootID, 0)
+	walk(rootID)
 	return out
 }
 
@@ -881,8 +883,66 @@ WHERE id = ?`,
 				fmt.Sprintf("Child %s %q (%s) moved under this Objective", label, next.Title, id),
 				map[string]any{"child_id": id, "old_parent_id": oldParentID}, actor)
 		}
+		seesOldSide := map[string]bool{}
+		seesNewSide := map[string]bool{}
+		stillAssigned := map[string]bool{}
+		if in.AssigneeIDs == nil {
+			for aid := range oldAssignees {
+				stillAssigned[aid] = true
+			}
+		} else {
+			for _, aid := range *in.AssigneeIDs {
+				aid = strings.TrimSpace(aid)
+				if aid != "" && oldAssignees[aid] {
+					stillAssigned[aid] = true
+				}
+			}
+		}
+		for aid := range oldAssignees {
+			seesOldSide[aid] = true
+		}
+		for aid := range stillAssigned {
+			seesNewSide[aid] = true
+		}
+		if next.NodeType == model.NodeTypeObjective {
+			for _, child := range childrenByParent[id] {
+				for aid := range collectSubtreeAssignees(byID, childrenByParent, child.ID) {
+					seesOldSide[aid] = true
+					seesNewSide[aid] = true
+				}
+			}
+		}
+		if oldParentID != nil {
+			for aid := range collectAncestorObjectiveAssignees(byID, *oldParentID, true) {
+				seesOldSide[aid] = true
+			}
+			if next.NodeType == model.NodeTypeKR {
+				for aid := range collectSubtreeAssignees(byID, childrenByParent, *oldParentID) {
+					seesOldSide[aid] = true
+				}
+			}
+		}
+		if next.ParentID != nil {
+			for aid := range collectAncestorObjectiveAssignees(byID, *next.ParentID, true) {
+				seesNewSide[aid] = true
+			}
+			if next.NodeType == model.NodeTypeKR {
+				for aid := range collectSubtreeAssignees(byID, childrenByParent, *next.ParentID) {
+					seesNewSide[aid] = true
+				}
+			}
+		}
 		for aid := range structuralObservers {
-			addDelta(notifications, aid, withActor(fmt.Sprintf("%s %q (%s) parent changed: %q -> %q", label, next.Title, id, oldParentPath, newParentPath), actor))
+			inOld := seesOldSide[aid]
+			inNew := seesNewSide[aid]
+			switch {
+			case inOld && inNew:
+				addDelta(notifications, aid, withActor(fmt.Sprintf("%s %q (%s) parent changed: %q -> %q", label, next.Title, id, oldParentPath, newParentPath), actor))
+			case inOld:
+				addDelta(notifications, aid, withActor(fmt.Sprintf("%s %q (%s) moved out of %q", label, next.Title, id, oldParentPath), actor))
+			case inNew:
+				addDelta(notifications, aid, withActor(fmt.Sprintf("%s %q (%s) moved under %q", label, next.Title, id, newParentPath), actor))
+			}
 		}
 	}
 
@@ -1812,9 +1872,9 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 		return nil, nil, err
 	}
 
-	// An assigned Objective whose visible ancestor Objective is already assigned to this agent
+	// An assigned Objective whose ancestor Objective is already in assignedObjIDs
 	// will be embedded inside that ancestor's SubObjectives (with AssignedToMe=true) instead of duplicated.
-	hasVisibleAssignedAncestor := func(nodeID string) bool {
+	hasAssignedAncestor := func(nodeID string) bool {
 		cur, ok := byID[nodeID]
 		if !ok || cur == nil {
 			return false
@@ -1826,9 +1886,6 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 				break
 			}
 			visited[p.ID] = true
-			if !includeArchived && p.Status != model.StatusActive {
-				return false
-			}
 			if p.NodeType == model.NodeTypeObjective && assignedObjIDs[p.ID] {
 				return true
 			}
@@ -1848,16 +1905,25 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 				continue
 			}
 			coveredKRIDs[child.ID] = true
-			krs = append(krs, model.AgentKRBrief{
-				ID:            child.ID,
-				Title:         child.Title,
-				Description:   child.Description,
-				Priority:      child.Priority,
-				Status:        child.Status,
-				Emphasized:    assignedKRIDs[child.ID],
-				Assignees:     assignmentHandleNames(child.Assignments),
-				LatestCheckin: myLatestMap[child.ID],
-			})
+			emphasized := assignedKRIDs[child.ID]
+			brief := model.AgentKRBrief{
+				ID:             child.ID,
+				Title:          child.Title,
+				Description:    child.Description,
+				Priority:       child.Priority,
+				Status:         child.Status,
+				EffectiveUntil: child.EffectiveUntil,
+				Emphasized:     emphasized,
+				Assignees:      assignmentHandleNames(child.Assignments),
+				LatestCheckin:  myLatestMap[child.ID],
+			}
+			if emphasized {
+				brief.AssignedByName = s.assignedByNameForAgent(ctx, child.ID, agentID)
+				if evts, err := s.ListNodeEvents(ctx, child.ID, 3); err == nil {
+					brief.RecentEvents = evts
+				}
+			}
+			krs = append(krs, brief)
 		}
 		// Sort emphasized KRs first, preserving priority/order
 		sort.SliceStable(krs, func(i, j int) bool {
@@ -1869,43 +1935,54 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 		return krs
 	}
 
-	var buildSubObjectives func(parentID string, depth int) []model.AgentSubObjective
-	buildSubObjectives = func(parentID string, depth int) []model.AgentSubObjective {
-		if depth > 20 {
-			return nil
-		}
+	var buildSubObjectives func(parentID string, visited map[string]bool) []model.AgentSubObjective
+	buildSubObjectives = func(parentID string, visited map[string]bool) []model.AgentSubObjective {
 		var subs []model.AgentSubObjective
 		for _, child := range childrenByParent[parentID] {
 			if child.NodeType != model.NodeTypeObjective {
 				continue
 			}
-			if !includeArchived && child.Status != model.StatusActive {
+			if visited[child.ID] {
 				continue
 			}
-			subs = append(subs, model.AgentSubObjective{
+			visited[child.ID] = true
+			childKRs := buildKRsForObjective(child.ID)
+			childSubs := buildSubObjectives(child.ID, visited)
+			if !includeArchived && child.Status != model.StatusActive && len(childKRs) == 0 && len(childSubs) == 0 {
+				continue
+			}
+			assignedToMe := assignedObjIDs[child.ID]
+			sub := model.AgentSubObjective{
 				ID:            child.ID,
 				Title:         child.Title,
 				Description:   child.Description,
 				Priority:      child.Priority,
 				Status:        child.Status,
-				AssignedToMe:  assignedObjIDs[child.ID],
+				AssignedToMe:  assignedToMe,
 				Assignees:     assignmentHandleNames(child.Assignments),
-				ActiveKRs:     buildKRsForObjective(child.ID),
-				SubObjectives: buildSubObjectives(child.ID, depth+1),
+				ActiveKRs:     childKRs,
+				SubObjectives: childSubs,
 				LatestCheckin: myLatestMap[child.ID],
-			})
+			}
+			if assignedToMe {
+				sub.AssignedByName = s.assignedByNameForAgent(ctx, child.ID, agentID)
+				if evts, err := s.ListNodeEvents(ctx, child.ID, 3); err == nil {
+					sub.RecentEvents = evts
+				}
+			}
+			subs = append(subs, sub)
 		}
 		return subs
 	}
 
 	// 1. Aligned Objectives (with full subtree: direct active KRs + all descendant Sub-Objectives and their KRs)
 	for _, n := range assignedObjNodes {
-		if hasVisibleAssignedAncestor(n.ID) {
+		if hasAssignedAncestor(n.ID) {
 			continue
 		}
 		ancestors := buildAncestorRefsWithSharedKRs(byID, childrenByParent, n.ID, includeArchived, true)
 		activeKRs := buildKRsForObjective(n.ID)
-		subObjectives := buildSubObjectives(n.ID, 1)
+		subObjectives := buildSubObjectives(n.ID, map[string]bool{n.ID: true})
 
 		evts, _ := s.ListNodeEvents(ctx, n.ID, 3)
 		objectives = append(objectives, model.AgentObjectiveItem{

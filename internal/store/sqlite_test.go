@@ -548,3 +548,140 @@ func TestObjectiveSubtreeVisibilityAndBubbleUpNotifications(t *testing.T) {
 		t.Fatalf("expected ag-lead notified when leaf sub-Objective deleted, got %+v", notifs["ag-lead"])
 	}
 }
+
+func TestSubtreeEdgeCasesInactiveIntermediateDeepNestingMetadataAndScopedMoves(t *testing.T) {
+	ctx := context.Background()
+	st, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	if err := st.UpsertAgents(ctx, []model.AgentCache{
+		{AgentID: "ag-root", AgentName: "RootOwner", DisplayName: "RootOwner"},
+		{AgentID: "ag-a", AgentName: "BranchAOwner", DisplayName: "BranchAOwner"},
+		{AgentID: "ag-b", AgentName: "BranchBOwner", DisplayName: "BranchBOwner"},
+		{AgentID: "ag-m", AgentName: "MovableOwner", DisplayName: "MovableOwner"},
+	}); err != nil {
+		t.Fatalf("UpsertAgents: %v", err)
+	}
+	admin := model.Principal{UserID: "u-1", Name: "alice", PrincipalType: "human", ServerRole: "owner"}
+
+	oRoot, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		NodeType: model.NodeTypeObjective, Title: "Company Root", AssigneeIDs: []string{"ag-root"},
+	}, admin)
+	oBranchA, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oRoot.ID, NodeType: model.NodeTypeObjective, Title: "Secret Branch A", AssigneeIDs: []string{"ag-a"},
+	}, admin)
+	oBranchB, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oRoot.ID, NodeType: model.NodeTypeObjective, Title: "Secret Branch B", AssigneeIDs: []string{"ag-b"},
+	}, admin)
+	oMovable, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oBranchA.ID, NodeType: model.NodeTypeObjective, Title: "Shared Service", AssigneeIDs: []string{"ag-m"},
+	}, admin)
+
+	// 1. Scoped move notifications: Branch A owner must not see Branch B title, and vice versa
+	_, moveNotifs, err := st.UpdateNode(ctx, oMovable.ID, UpdateNodeInput{ParentID: &oBranchB.ID}, admin)
+	if err != nil {
+		t.Fatalf("UpdateNode move: %v", err)
+	}
+	if len(moveNotifs["ag-a"]) == 0 || !strings.Contains(moveNotifs["ag-a"][0], "moved out of") || strings.Contains(moveNotifs["ag-a"][0], "Secret Branch B") {
+		t.Fatalf("ag-a move notification leaked opposite branch or wrong wording: %+v", moveNotifs["ag-a"])
+	}
+	if len(moveNotifs["ag-b"]) == 0 || !strings.Contains(moveNotifs["ag-b"][0], "moved under") || strings.Contains(moveNotifs["ag-b"][0], "Secret Branch A") {
+		t.Fatalf("ag-b move notification leaked opposite branch or wrong wording: %+v", moveNotifs["ag-b"])
+	}
+	if len(moveNotifs["ag-root"]) == 0 || !strings.Contains(moveNotifs["ag-root"][0], "Secret Branch A") || !strings.Contains(moveNotifs["ag-root"][0], "Secret Branch B") {
+		t.Fatalf("ag-root should see both branches in move delta: %+v", moveNotifs["ag-root"])
+	}
+	if len(moveNotifs["ag-m"]) == 0 || !strings.Contains(moveNotifs["ag-m"][0], "Secret Branch A") || !strings.Contains(moveNotifs["ag-m"][0], "Secret Branch B") {
+		t.Fatalf("ag-m should see both branches in move delta: %+v", moveNotifs["ag-m"])
+	}
+
+	// 2. Preserve assignment metadata (AssignedByName, EffectiveUntil, RecentEvents) for nested directly assigned nodes
+	deadline := "2026-12-31"
+	krFocused, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID:       &oMovable.ID,
+		NodeType:       model.NodeTypeKR,
+		Title:          "Critical SLA",
+		EffectiveUntil: &deadline,
+		AssigneeIDs:    []string{"ag-root"},
+	}, admin)
+	assignRootAndM := []string{"ag-m", "ag-root"}
+	_, _, _ = st.UpdateNode(ctx, oMovable.ID, UpdateNodeInput{AssigneeIDs: &assignRootAndM}, admin)
+
+	// 3. Archiving intermediate oBranchB must keep active descendants (oMovable, krFocused) visible to ag-root
+	archived := model.StatusArchived
+	_, _, err = st.UpdateNode(ctx, oBranchB.ID, UpdateNodeInput{Status: &archived}, admin)
+	if err != nil {
+		t.Fatalf("archive oBranchB: %v", err)
+	}
+	objs, standalone, err := st.GetAgentOKRs(ctx, "ag-root", false)
+	if err != nil || len(objs) != 1 || len(standalone) != 0 {
+		t.Fatalf("GetAgentOKRs ag-root: err=%v objs=%d standalone=%d", err, len(objs), len(standalone))
+	}
+	var foundBranchB *model.AgentSubObjective
+	for i := range objs[0].SubObjectives {
+		if objs[0].SubObjectives[i].ID == oBranchB.ID {
+			foundBranchB = &objs[0].SubObjectives[i]
+		}
+	}
+	if foundBranchB == nil || foundBranchB.Status != model.StatusArchived || len(foundBranchB.SubObjectives) != 1 {
+		t.Fatalf("expected archived intermediate oBranchB carrying active oMovable, got %+v", objs[0].SubObjectives)
+	}
+	nestedMovable := foundBranchB.SubObjectives[0]
+	if !nestedMovable.AssignedToMe || nestedMovable.AssignedByName != "alice" || len(nestedMovable.RecentEvents) == 0 {
+		t.Fatalf("expected nested assigned Objective metadata preserved, got %+v", nestedMovable)
+	}
+	if len(nestedMovable.ActiveKRs) != 1 || nestedMovable.ActiveKRs[0].ID != krFocused.ID {
+		t.Fatalf("expected krFocused under nestedMovable, got %+v", nestedMovable.ActiveKRs)
+	}
+	nestedKR := nestedMovable.ActiveKRs[0]
+	if !nestedKR.Emphasized || nestedKR.AssignedByName != "alice" || nestedKR.EffectiveUntil == nil || *nestedKR.EffectiveUntil != deadline || len(nestedKR.RecentEvents) == 0 {
+		t.Fatalf("expected nested emphasized KR metadata preserved, got %+v", nestedKR)
+	}
+
+	// 4. Deep nesting (>20 levels) must keep deeply nested assigned Objective visible
+	parentID := oRoot.ID
+	var deepLeafID string
+	for i := 1; i <= 23; i++ {
+		var assignees []string
+		if i == 23 {
+			assignees = []string{"ag-root"}
+		}
+		pid := parentID
+		n, _, err := st.CreateNode(ctx, CreateNodeInput{
+			ParentID:    &pid,
+			NodeType:    model.NodeTypeObjective,
+			Title:       "Deep Level",
+			AssigneeIDs: assignees,
+		}, admin)
+		if err != nil {
+			t.Fatalf("CreateNode deep level %d: %v", i, err)
+		}
+		parentID = n.ID
+		if i == 23 {
+			deepLeafID = n.ID
+		}
+	}
+	objs, _, err = st.GetAgentOKRs(ctx, "ag-root", false)
+	if err != nil {
+		t.Fatalf("GetAgentOKRs deep: %v", err)
+	}
+	var findSub func(subs []model.AgentSubObjective, target string) *model.AgentSubObjective
+	findSub = func(subs []model.AgentSubObjective, target string) *model.AgentSubObjective {
+		for i := range subs {
+			if subs[i].ID == target {
+				return &subs[i]
+			}
+			if found := findSub(subs[i].SubObjectives, target); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+	deepFound := findSub(objs[0].SubObjectives, deepLeafID)
+	if deepFound == nil || !deepFound.AssignedToMe {
+		t.Fatalf("expected depth-23 assigned Objective %s to remain visible in subtree", deepLeafID)
+	}
+}
