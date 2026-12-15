@@ -614,13 +614,14 @@ func findAssignedUrgentTargets(objs []model.AgentObjectiveItem, krs []model.Agen
 		for _, sub := range subs {
 			if sub.ID == targetID && sub.AssignedToMe {
 				uObjs = append(uObjs, model.AgentObjectiveItem{
-					Node: model.OKRNode{
-						ID:          sub.ID,
-						NodeType:    model.NodeTypeObjective,
-						Title:       sub.Title,
-						Description: sub.Description,
-						Priority:    sub.Priority,
-						Status:      sub.Status,
+					Node: model.AgentNodeBrief{
+						ID:             sub.ID,
+						NodeType:       model.NodeTypeObjective,
+						Title:          sub.Title,
+						Description:    sub.Description,
+						Priority:       sub.Priority,
+						Status:         sub.Status,
+						EffectiveUntil: sub.EffectiveUntil,
 					},
 					ActiveKRs:     sub.ActiveKRs,
 					SubObjectives: sub.SubObjectives,
@@ -629,13 +630,14 @@ func findAssignedUrgentTargets(objs []model.AgentObjectiveItem, krs []model.Agen
 			for _, kr := range sub.ActiveKRs {
 				if kr.ID == targetID && kr.Emphasized {
 					uKRs = append(uKRs, model.AgentKRItem{
-						Node: model.OKRNode{
-							ID:          kr.ID,
-							NodeType:    model.NodeTypeKR,
-							Title:       kr.Title,
-							Description: kr.Description,
-							Priority:    kr.Priority,
-							Status:      kr.Status,
+						Node: model.AgentNodeBrief{
+							ID:             kr.ID,
+							NodeType:       model.NodeTypeKR,
+							Title:          kr.Title,
+							Description:    kr.Description,
+							Priority:       kr.Priority,
+							Status:         kr.Status,
+							EffectiveUntil: kr.EffectiveUntil,
 						},
 					})
 				}
@@ -650,13 +652,14 @@ func findAssignedUrgentTargets(objs []model.AgentObjectiveItem, krs []model.Agen
 		for _, kr := range o.ActiveKRs {
 			if kr.ID == targetID && kr.Emphasized {
 				uKRs = append(uKRs, model.AgentKRItem{
-					Node: model.OKRNode{
-						ID:          kr.ID,
-						NodeType:    model.NodeTypeKR,
-						Title:       kr.Title,
-						Description: kr.Description,
-						Priority:    kr.Priority,
-						Status:      kr.Status,
+					Node: model.AgentNodeBrief{
+						ID:             kr.ID,
+						NodeType:       model.NodeTypeKR,
+						Title:          kr.Title,
+						Description:    kr.Description,
+						Priority:       kr.Priority,
+						Status:         kr.Status,
+						EffectiveUntil: kr.EffectiveUntil,
 					},
 				})
 			}

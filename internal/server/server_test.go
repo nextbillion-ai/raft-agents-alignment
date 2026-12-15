@@ -104,7 +104,7 @@ func TestEndToEndV2ServerRBACAndAgentWorkflow(t *testing.T) {
 	if rEng.Code != http.StatusCreated {
 		t.Fatalf("create oEng status=%d body=%s", rEng.Code, rEng.Body.String())
 	}
-	var oEng model.OKRNode
+	var oEng model.HumanOKRNode
 	_ = json.Unmarshal(rEng.Body.Bytes(), &oEng)
 
 	_ = doReq(http.MethodPost, "/okr/api/nodes", adminHdr, map[string]any{
@@ -121,7 +121,7 @@ func TestEndToEndV2ServerRBACAndAgentWorkflow(t *testing.T) {
 		"priority":     "p1",
 		"assignee_ids": []string{"ag-geo"},
 	})
-	var oGeo model.OKRNode
+	var oGeo model.HumanOKRNode
 	_ = json.Unmarshal(rGeo.Body.Bytes(), &oGeo)
 
 	rNCC := doReq(http.MethodPost, "/okr/api/nodes", adminHdr, map[string]any{
@@ -131,7 +131,7 @@ func TestEndToEndV2ServerRBACAndAgentWorkflow(t *testing.T) {
 		"priority":     "p1",
 		"assignee_ids": []string{"ag-ncc"},
 	})
-	var oNCC model.OKRNode
+	var oNCC model.HumanOKRNode
 	_ = json.Unmarshal(rNCC.Body.Bytes(), &oNCC)
 
 	rIns := doReq(http.MethodPost, "/okr/api/nodes/"+oEng.ID+"/insert-parent", adminHdr, map[string]any{
@@ -201,7 +201,7 @@ func TestEndToEndV2ServerRBACAndAgentWorkflow(t *testing.T) {
 		"title":     "降低回归率",
 		"priority":  "p1",
 	})
-	var nccKR model.OKRNode
+	var nccKR model.HumanOKRNode
 	if rNCCFirstKR.Code != http.StatusCreated || json.Unmarshal(rNCCFirstKR.Body.Bytes(), &nccKR) != nil {
 		t.Fatalf("create NCC KR: status=%d body=%s", rNCCFirstKR.Code, rNCCFirstKR.Body.String())
 	}
@@ -350,5 +350,226 @@ func TestGzipAndAssetCacheHeaders(t *testing.T) {
 	}
 	if recJS.Body.Len() > 350*1024 {
 		t.Fatalf("expected gzipped js < 350KB, got %d bytes", recJS.Body.Len())
+	}
+}
+
+func TestHumanAndAgentNodeDTOContracts(t *testing.T) {
+	cfg := config.Config{
+		BasePath:      "/okr",
+		AppName:       "Agent Alignment",
+		PublicBaseURL: "https://alignment.example.com/okr",
+		RaftClientID:  "agent-alignment",
+		SessionSecret: "test-secret",
+		DevAuthBypass: true,
+	}
+	st, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	rc := raftclient.New(cfg)
+	authMgr := auth.NewManager(cfg, rc, st)
+	sched := dispatch.NewScheduler(cfg, st, noopSender{})
+	srv, err := New(cfg, st, authMgr, noopSender{}, sched)
+	if err != nil {
+		t.Fatalf("New server: %v", err)
+	}
+
+	adminHdr := `{"user_id":"u-owner","principal_type":"human","name":"alice","display_name":"Alice","server_id":"s1","server_role":"owner"}`
+	geoAgentHdr := `{"user_id":"ag-geo","principal_type":"agent","name":"GeofenceEngineer","display_name":"GeofenceEngineer","server_id":"s1","server_role":"member"}`
+	nccAgentHdr := `{"user_id":"ag-ncc","principal_type":"agent","name":"NCCEngineer","display_name":"NCCEngineer","server_id":"s1","server_role":"member"}`
+
+	doReq := func(method, path, hdr string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		if hdr != "" {
+			req.Header.Set("X-Dev-Principal", hdr)
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		return rr
+	}
+
+	if r := doReq(http.MethodPost, "/okr/api/agents/sync", adminHdr, nil); r.Code != http.StatusOK {
+		t.Fatalf("sync agents: status=%d body=%s", r.Code, r.Body.String())
+	}
+
+	// 1. Create parent Objective and a child Objective with optional clearable fields populated.
+	rParent := doReq(http.MethodPost, "/okr/api/nodes", adminHdr, map[string]any{
+		"node_type":    "objective",
+		"title":        "Parent Objective",
+		"priority":     "p1",
+		"assignee_ids": []string{"ag-geo"},
+	})
+	if rParent.Code != http.StatusCreated {
+		t.Fatalf("create parent: status=%d body=%s", rParent.Code, rParent.Body.String())
+	}
+	var parent model.HumanOKRNode
+	_ = json.Unmarshal(rParent.Body.Bytes(), &parent)
+
+	rChild := doReq(http.MethodPost, "/okr/api/nodes", adminHdr, map[string]any{
+		"parent_id":            parent.ID,
+		"node_type":            "objective",
+		"title":                "Child Objective",
+		"priority":             "p1",
+		"effective_until":      "2026-12-31",
+		"drive_interval_hours": 24,
+		"assignee_ids":         []string{"ag-geo", "ag-ncc"},
+	})
+	if rChild.Code != http.StatusCreated {
+		t.Fatalf("create child: status=%d body=%s", rChild.Code, rChild.Body.String())
+	}
+	var child model.HumanOKRNode
+	_ = json.Unmarshal(rChild.Body.Bytes(), &child)
+
+	// 2. Clear parent_id, effective_until, drive_interval_hours, and assignee_ids via PATCH.
+	//    The HumanOKRNode response must explicitly serialize null / [] / 0 instead of omitting keys.
+	rCleared := doReq(http.MethodPatch, "/okr/api/nodes/"+child.ID, adminHdr, map[string]any{
+		"clear_parent":         true,
+		"clear_effective":      true,
+		"clear_drive_interval": true,
+		"assignee_ids":         []string{},
+	})
+	if rCleared.Code != http.StatusOK {
+		t.Fatalf("clear child fields: status=%d body=%s", rCleared.Code, rCleared.Body.String())
+	}
+	var clearedRaw map[string]any
+	if err := json.Unmarshal(rCleared.Body.Bytes(), &clearedRaw); err != nil {
+		t.Fatalf("unmarshal cleared raw: %v", err)
+	}
+	for _, nullKey := range []string{"parent_id", "effective_until", "drive_interval_hours", "latest_checkin"} {
+		val, exists := clearedRaw[nullKey]
+		if !exists || val != nil {
+			t.Fatalf("expected explicit %q: null in HumanOKRNode PATCH response, exists=%v val=%#v body=%s", nullKey, exists, val, rCleared.Body.String())
+		}
+	}
+	for _, emptySliceKey := range []string{"assignments", "parent_owner_ids", "latest_checkins"} {
+		val, exists := clearedRaw[emptySliceKey]
+		sliceVal, ok := val.([]any)
+		if !exists || !ok || len(sliceVal) != 0 {
+			t.Fatalf("expected explicit %q: [] in HumanOKRNode PATCH response, exists=%v val=%#v body=%s", emptySliceKey, exists, val, rCleared.Body.String())
+		}
+	}
+	if countVal, exists := clearedRaw["checkin_count"]; !exists || countVal != float64(0) {
+		t.Fatalf("expected explicit checkin_count: 0, exists=%v val=%#v", exists, countVal)
+	}
+	if _, hasChildren := clearedRaw["children"]; hasChildren {
+		t.Fatalf("single-node PATCH response must omit children, got %s", rCleared.Body.String())
+	}
+
+	// 3. Completed KR under active parent Objective retains parent_owner_ids in GET /api/tree?status=completed.
+	rKR := doReq(http.MethodPost, "/okr/api/nodes", adminHdr, map[string]any{
+		"parent_id":    parent.ID,
+		"node_type":    "kr",
+		"title":        "Standalone & Focus KR",
+		"priority":     "p1",
+		"assignee_ids": []string{"ag-geo", "ag-ncc"},
+	})
+	if rKR.Code != http.StatusCreated {
+		t.Fatalf("create KR: status=%d body=%s", rKR.Code, rKR.Body.String())
+	}
+	var kr model.HumanOKRNode
+	_ = json.Unmarshal(rKR.Body.Bytes(), &kr)
+
+	// Both agents submit check-ins on the KR so we can verify agent DTO isolation too.
+	if r := doReq(http.MethodPost, "/okr/api/agent/checkins", geoAgentHdr, map[string]any{
+		"node_id": kr.ID,
+		"content": "Geo private progress note",
+	}); r.Code != http.StatusCreated {
+		t.Fatalf("geo checkin: status=%d body=%s", r.Code, r.Body.String())
+	}
+	if r := doReq(http.MethodPost, "/okr/api/agent/checkins", nccAgentHdr, map[string]any{
+		"node_id": kr.ID,
+		"content": "NCC standalone progress note",
+	}); r.Code != http.StatusCreated {
+		t.Fatalf("ncc checkin: status=%d body=%s", r.Code, r.Body.String())
+	}
+
+	// 4. Verify GET /api/agent/my-okrs uses allow-listed AgentNodeBrief for BOTH aligned_objectives and standalone_krs.
+	allowedAgentNodeKeys := map[string]bool{
+		"id":              true,
+		"node_type":       true,
+		"title":           true,
+		"description":     true,
+		"priority":        true,
+		"status":          true,
+		"effective_until": true,
+		"created_at":      true,
+		"updated_at":      true,
+	}
+	assertAgentNodeBriefKeys := func(label string, raw map[string]any) {
+		t.Helper()
+		for k := range raw {
+			if !allowedAgentNodeKeys[k] {
+				t.Fatalf("%s leaked unexpected key %q into agent node JSON: %#v", label, k, raw)
+			}
+		}
+	}
+
+	rGeoMy := doReq(http.MethodGet, "/okr/api/agent/my-okrs", geoAgentHdr, nil)
+	if rGeoMy.Code != http.StatusOK {
+		t.Fatalf("geo my-okrs: status=%d body=%s", rGeoMy.Code, rGeoMy.Body.String())
+	}
+	var geoMyRaw struct {
+		AlignedObjectives []struct {
+			Node map[string]any `json:"node"`
+		} `json:"aligned_objectives"`
+	}
+	if err := json.Unmarshal(rGeoMy.Body.Bytes(), &geoMyRaw); err != nil || len(geoMyRaw.AlignedObjectives) != 1 {
+		t.Fatalf("unexpected geo my-okrs payload: err=%v body=%s", err, rGeoMy.Body.String())
+	}
+	assertAgentNodeBriefKeys("aligned_objectives[0].node", geoMyRaw.AlignedObjectives[0].Node)
+
+	rNCCMy := doReq(http.MethodGet, "/okr/api/agent/my-okrs", nccAgentHdr, nil)
+	if rNCCMy.Code != http.StatusOK {
+		t.Fatalf("ncc my-okrs: status=%d body=%s", rNCCMy.Code, rNCCMy.Body.String())
+	}
+	if strings.Contains(rNCCMy.Body.String(), "Geo private progress note") {
+		t.Fatalf("standalone KR agent response leaked another agent's check-in: %s", rNCCMy.Body.String())
+	}
+	var nccMyRaw struct {
+		StandaloneKRs []struct {
+			Node map[string]any `json:"node"`
+		} `json:"standalone_krs"`
+	}
+	if err := json.Unmarshal(rNCCMy.Body.Bytes(), &nccMyRaw); err != nil || len(nccMyRaw.StandaloneKRs) != 1 {
+		t.Fatalf("unexpected ncc my-okrs payload: err=%v body=%s", err, rNCCMy.Body.String())
+	}
+	assertAgentNodeBriefKeys("standalone_krs[0].node", nccMyRaw.StandaloneKRs[0].Node)
+
+	// Mark KR completed and check GET /api/tree?status=completed preserves parent_owner_ids.
+	if r := doReq(http.MethodPatch, "/okr/api/nodes/"+kr.ID, adminHdr, map[string]any{
+		"status": "completed",
+	}); r.Code != http.StatusOK {
+		t.Fatalf("complete KR: status=%d body=%s", r.Code, r.Body.String())
+	}
+	rCompletedTree := doReq(http.MethodGet, "/okr/api/tree?status=completed", adminHdr, nil)
+	if rCompletedTree.Code != http.StatusOK {
+		t.Fatalf("completed tree: status=%d body=%s", rCompletedTree.Code, rCompletedTree.Body.String())
+	}
+	var completedTreeResp struct {
+		Tree []model.HumanOKRNode `json:"tree"`
+	}
+	if err := json.Unmarshal(rCompletedTree.Body.Bytes(), &completedTreeResp); err != nil || len(completedTreeResp.Tree) != 1 {
+		t.Fatalf("unexpected completed tree: err=%v body=%s", err, rCompletedTree.Body.String())
+	}
+	if len(completedTreeResp.Tree[0].ParentOwnerIDs) != 1 || completedTreeResp.Tree[0].ParentOwnerIDs[0] != "ag-geo" {
+		t.Fatalf("expected parent_owner_ids=[ag-geo] on completed KR, got %v", completedTreeResp.Tree[0].ParentOwnerIDs)
+	}
+
+	// 5. Backup export keeps internal OKRNode schema without human-only parent_owner_ids.
+	rExport := doReq(http.MethodGet, "/okr/api/backup/export", adminHdr, nil)
+	if rExport.Code != http.StatusOK {
+		t.Fatalf("backup export: status=%d body=%s", rExport.Code, rExport.Body.String())
+	}
+	if strings.Contains(rExport.Body.String(), "parent_owner_ids") {
+		t.Fatalf("backup export should not contain human UI field parent_owner_ids: %s", rExport.Body.String())
 	}
 }

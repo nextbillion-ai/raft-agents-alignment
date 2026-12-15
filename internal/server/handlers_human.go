@@ -48,7 +48,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tree, err := s.store.GetTree(ctx, string(model.StatusActive))
+	tree, err := s.store.GetHumanTree(ctx, string(model.StatusActive))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
 		return
@@ -70,7 +70,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var resp model.DashboardResponse
-	resp.Tree = nonNilNodes(tree)
+	resp.Tree = nonNilHumanNodes(tree)
 	resp.RecentCheckins = nonNilCheckins(recent)
 	resp.Agents = nonNilAgents(agents)
 
@@ -107,13 +107,13 @@ func (s *Server) handleGetTree(w http.ResponseWriter, r *http.Request) {
 	if status == "" {
 		status = "active"
 	}
-	tree, err := s.store.GetTree(r.Context(), status)
+	tree, err := s.store.GetHumanTree(r.Context(), status)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tree": nonNilNodes(tree),
+		"tree": nonNilHumanNodes(tree),
 	})
 }
 
@@ -159,7 +159,12 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		s.scheduler.QueueNotifications(r.Context(), notifications, node.ID)
 	}
 
-	writeJSON(w, http.StatusCreated, node)
+	humanNode, err := s.store.ToHumanNode(r.Context(), node)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, humanNode)
 }
 
 type updateNodeReq struct {
@@ -212,7 +217,12 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		s.scheduler.QueueNotifications(r.Context(), notifications, node.ID)
 	}
 
-	writeJSON(w, http.StatusOK, node)
+	humanNode, err := s.store.ToHumanNode(r.Context(), node)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, humanNode)
 }
 
 func (s *Server) handleInsertParent(w http.ResponseWriter, r *http.Request) {
@@ -238,9 +248,14 @@ func (s *Server) handleInsertParent(w http.ResponseWriter, r *http.Request) {
 	if s.scheduler != nil && len(notifications) > 0 {
 		s.scheduler.QueueNotifications(r.Context(), notifications, child.ID)
 	}
+	humanNodes, err := s.store.ToHumanNodes(r.Context(), []*model.OKRNode{parent, child})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"parent": parent,
-		"child":  child,
+		"parent": humanNodes[0],
+		"child":  humanNodes[1],
 	})
 }
 
@@ -258,9 +273,14 @@ func (s *Server) handleCopyParentKRs(w http.ResponseWriter, r *http.Request) {
 	if s.scheduler != nil && len(notifications) > 0 {
 		s.scheduler.QueueNotifications(r.Context(), notifications, id)
 	}
+	humanCreated, err := s.store.ToHumanNodes(r.Context(), created)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"created_count": len(created),
-		"created":       nonNilNodes(created),
+		"created_count": len(humanCreated),
+		"created":       nonNilHumanNodes(humanCreated),
 	})
 }
 
@@ -508,9 +528,9 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	}
 }
 
-func nonNilNodes(v []*model.OKRNode) []*model.OKRNode {
+func nonNilHumanNodes(v []*model.HumanOKRNode) []*model.HumanOKRNode {
 	if v == nil {
-		return []*model.OKRNode{}
+		return []*model.HumanOKRNode{}
 	}
 	return v
 }

@@ -119,7 +119,7 @@ func TestRenderMyOKRsTextV3Format(t *testing.T) {
 		AgentName: "ServiceEngineer",
 		AlignedObjectives: []model.AgentObjectiveItem{
 			{
-				Node:           model.OKRNode{ID: "obj_121", Title: "Improve service engineering quality", Priority: model.PriorityP1},
+				Node:           model.AgentNodeBrief{ID: "obj_121", Title: "Improve service engineering quality", Priority: model.PriorityP1},
 				AssignedByName: "alice",
 				Ancestors: []model.AncestorRef{
 					{
@@ -141,7 +141,7 @@ func TestRenderMyOKRsTextV3Format(t *testing.T) {
 				},
 			},
 			{
-				Node: model.OKRNode{ID: "obj_empty", Title: "Explore next-gen evals", Priority: model.PriorityP2},
+				Node: model.AgentNodeBrief{ID: "obj_empty", Title: "Explore next-gen evals", Priority: model.PriorityP2},
 			},
 		},
 	}
@@ -188,7 +188,7 @@ func TestRenderMyOKRsTextSubtreeAndBoundedLongNotifications(t *testing.T) {
 		AgentName: "LeadAgent",
 		AlignedObjectives: []model.AgentObjectiveItem{
 			{
-				Node: model.OKRNode{ID: "obj_top", Title: "Platform Reliability", Priority: model.PriorityP0},
+				Node: model.AgentNodeBrief{ID: "obj_top", Title: "Platform Reliability", Priority: model.PriorityP0},
 				SubObjectives: []model.AgentSubObjective{
 					{
 						ID:        "obj_sub",
@@ -259,7 +259,7 @@ func TestRenderMyOKRsTextSubtreeAndBoundedLongNotifications(t *testing.T) {
 	var manyObjs []model.AgentObjectiveItem
 	for i := 0; i < 30; i++ {
 		manyObjs = append(manyObjs, model.AgentObjectiveItem{
-			Node: model.OKRNode{ID: "obj_long_123456", Title: "Long Objective Title Spanning Multiple Engineering Initiatives"},
+			Node: model.AgentNodeBrief{ID: "obj_long_123456", Title: "Long Objective Title Spanning Multiple Engineering Initiatives"},
 		})
 	}
 	periodic := FormatPeriodicCheckinSummary("2026-12-15", manyObjs, nil, "nextbillion-okr")

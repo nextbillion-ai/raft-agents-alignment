@@ -1351,7 +1351,7 @@ FROM okr_nodes WHERE id = ?`, id)
 	return n, nil
 }
 
-func (s *SQLiteStore) ListNodesFlat(ctx context.Context, statusFilter string) ([]*model.OKRNode, error) {
+func (s *SQLiteStore) listNodesFlatWithAssignments(ctx context.Context, statusFilter string) ([]*model.OKRNode, map[string][]model.AssignmentView, error) {
 	query := `
 SELECT id, parent_id, node_type, title, description, priority, status,
        effective_until, drive_interval_hours, sort_order,
@@ -1366,7 +1366,7 @@ FROM okr_nodes`
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 
@@ -1374,18 +1374,21 @@ FROM okr_nodes`
 	for rows.Next() {
 		n, err := scanNode(rows)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		nodes = append(nodes, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
 	}
 
 	assignMap, err := s.listAssignmentsMap(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	latestMap, countMap, err := s.latestCheckinsByNode(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, n := range nodes {
 		n.Assignments = assignMap[n.ID]
@@ -1396,7 +1399,12 @@ FROM okr_nodes`
 		}
 		n.CheckinCount = countMap[n.ID]
 	}
-	return nodes, nil
+	return nodes, assignMap, nil
+}
+
+func (s *SQLiteStore) ListNodesFlat(ctx context.Context, statusFilter string) ([]*model.OKRNode, error) {
+	nodes, _, err := s.listNodesFlatWithAssignments(ctx, statusFilter)
+	return nodes, err
 }
 
 func (s *SQLiteStore) GetTree(ctx context.Context, statusFilter string) ([]*model.OKRNode, error) {
@@ -1420,6 +1428,178 @@ func (s *SQLiteStore) GetTree(ctx context.Context, statusFilter string) ([]*mode
 		roots = append(roots, n)
 	}
 	return roots, nil
+}
+
+func cloneStringPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func parentOwnerIDsFromMap(parentID *string, assignMap map[string][]model.AssignmentView) []string {
+	if parentID == nil {
+		return []string{}
+	}
+	assigns := assignMap[*parentID]
+	if len(assigns) == 0 {
+		return []string{}
+	}
+	owners := make([]string, 0, len(assigns))
+	for _, a := range assigns {
+		owners = append(owners, a.AgentID)
+	}
+	sort.Strings(owners)
+	return owners
+}
+
+func buildHumanNode(n *model.OKRNode, parentOwnerIDs []string) *model.HumanOKRNode {
+	if n == nil {
+		return nil
+	}
+	assignments := make([]model.AssignmentView, len(n.Assignments))
+	copy(assignments, n.Assignments)
+
+	owners := make([]string, len(parentOwnerIDs))
+	copy(owners, parentOwnerIDs)
+
+	latestCheckins := make([]model.CheckinView, len(n.LatestCheckins))
+	copy(latestCheckins, n.LatestCheckins)
+
+	var latestCheckin *model.CheckinView
+	if n.LatestCheckin != nil {
+		c := *n.LatestCheckin
+		latestCheckin = &c
+	}
+
+	return &model.HumanOKRNode{
+		ID:                 n.ID,
+		ParentID:           cloneStringPtr(n.ParentID),
+		NodeType:           n.NodeType,
+		Title:              n.Title,
+		Description:        n.Description,
+		Priority:           n.Priority,
+		Status:             n.Status,
+		EffectiveUntil:     cloneStringPtr(n.EffectiveUntil),
+		DriveIntervalHours: cloneIntPtr(n.DriveIntervalHours),
+		SortOrder:          n.SortOrder,
+		CreatedBy:          n.CreatedBy,
+		UpdatedBy:          n.UpdatedBy,
+		CreatedAt:          n.CreatedAt,
+		UpdatedAt:          n.UpdatedAt,
+		Assignments:        assignments,
+		ParentOwnerIDs:     owners,
+		LatestCheckin:      latestCheckin,
+		LatestCheckins:     latestCheckins,
+		CheckinCount:       n.CheckinCount,
+	}
+}
+
+func (s *SQLiteStore) listNodeOwnerIDs(ctx context.Context, nodeID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT agent_id
+FROM okr_assignments
+WHERE node_id = ?
+ORDER BY agent_id ASC`, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	owners := []string{}
+	for rows.Next() {
+		var agentID string
+		if err := rows.Scan(&agentID); err != nil {
+			return nil, err
+		}
+		owners = append(owners, agentID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return owners, nil
+}
+
+// GetHumanTree returns the OKR tree projected for human-facing API responses,
+// with explicit null/[] clearable fields and parent_owner_ids hydrated across
+// status filters.
+func (s *SQLiteStore) GetHumanTree(ctx context.Context, statusFilter string) ([]*model.HumanOKRNode, error) {
+	nodes, assignMap, err := s.listNodesFlatWithAssignments(ctx, statusFilter)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*model.HumanOKRNode, len(nodes))
+	humanNodes := make([]*model.HumanOKRNode, 0, len(nodes))
+	for _, n := range nodes {
+		hn := buildHumanNode(n, parentOwnerIDsFromMap(n.ParentID, assignMap))
+		byID[hn.ID] = hn
+		humanNodes = append(humanNodes, hn)
+	}
+	roots := []*model.HumanOKRNode{}
+	for _, hn := range humanNodes {
+		if hn.ParentID != nil {
+			if p, ok := byID[*hn.ParentID]; ok {
+				p.Children = append(p.Children, hn)
+				continue
+			}
+		}
+		roots = append(roots, hn)
+	}
+	return roots, nil
+}
+
+// ToHumanNode converts a single domain OKRNode into a HumanOKRNode response DTO.
+func (s *SQLiteStore) ToHumanNode(ctx context.Context, n *model.OKRNode) (*model.HumanOKRNode, error) {
+	if n == nil {
+		return nil, nil
+	}
+	if n.ParentID == nil {
+		return buildHumanNode(n, nil), nil
+	}
+	owners, err := s.listNodeOwnerIDs(ctx, *n.ParentID)
+	if err != nil {
+		return nil, err
+	}
+	return buildHumanNode(n, owners), nil
+}
+
+// ToHumanNodes converts a slice of domain OKRNodes into HumanOKRNode response DTOs.
+func (s *SQLiteStore) ToHumanNodes(ctx context.Context, nodes []*model.OKRNode) ([]*model.HumanOKRNode, error) {
+	out := make([]*model.HumanOKRNode, 0, len(nodes))
+	if len(nodes) == 0 {
+		return out, nil
+	}
+	needsParents := false
+	for _, n := range nodes {
+		if n != nil && n.ParentID != nil {
+			needsParents = true
+			break
+		}
+	}
+	var assignMap map[string][]model.AssignmentView
+	if needsParents {
+		var err error
+		assignMap, err = s.listAssignmentsMap(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, n := range nodes {
+		if n == nil {
+			continue
+		}
+		out = append(out, buildHumanNode(n, parentOwnerIDsFromMap(n.ParentID, assignMap)))
+	}
+	return out, nil
 }
 
 // --- Agents Sync & Directory ---
@@ -2026,7 +2206,7 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 
 		evts, _ := s.ListNodeEvents(ctx, n.ID, 3)
 		objectives = append(objectives, model.AgentObjectiveItem{
-			Node:           *n,
+			Node:           n.ToAgentNodeBrief(),
 			AssignedByName: s.assignedByNameForAgent(ctx, n.ID, agentID),
 			Ancestors:      ancestors,
 			ActiveKRs:      activeKRs,
@@ -2045,7 +2225,7 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 		ancestors := buildAncestorRefsWithSharedKRs(byID, childrenByParent, k.ID, includeArchived, false)
 		evts, _ := s.ListNodeEvents(ctx, k.ID, 3)
 		standaloneKRs = append(standaloneKRs, model.AgentKRItem{
-			Node:           *k,
+			Node:           k.ToAgentNodeBrief(),
 			AssignedByName: s.assignedByNameForAgent(ctx, k.ID, agentID),
 			Ancestors:      ancestors,
 			RecentEvents:   sanitizeEventsForAgent(evts, byID, visibleNodeIDs),

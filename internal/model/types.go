@@ -50,6 +50,9 @@ type NodeEvent struct {
 	CreatedAt  string        `json:"created_at"`
 }
 
+// OKRNode is the internal store/domain model for an Objective or Key Result.
+// Human-facing and agent-facing HTTP APIs serialize explicit projections
+// (HumanOKRNode and AgentNodeBrief) instead of exposing this struct directly.
 type OKRNode struct {
 	ID                 string     `json:"id"`
 	ParentID           *string    `json:"parent_id,omitempty"`
@@ -66,13 +69,76 @@ type OKRNode struct {
 	CreatedAt          string     `json:"created_at"`
 	UpdatedAt          string     `json:"updated_at"`
 
-	// Hydrated associations for API responses
+	// Hydrated associations for internal domain logic and backup snapshots
 	Assignments    []AssignmentView `json:"assignments,omitempty"`
 	LatestCheckin  *CheckinView     `json:"latest_checkin,omitempty"`
 	LatestCheckins []CheckinView    `json:"latest_checkins,omitempty"`
 	CheckinCount   int              `json:"checkin_count,omitempty"`
 	RecentEvents   []NodeEvent      `json:"recent_events,omitempty"`
 	Children       []*OKRNode       `json:"children,omitempty"`
+}
+
+// HumanOKRNode is the explicit JSON contract returned by human-facing OKR APIs
+// (/api/dashboard, /api/tree, /api/nodes...). Clearable fields and collections
+// intentionally omit `omitempty` so cleared values serialize explicitly as null
+// or [] instead of disappearing from JSON responses.
+type HumanOKRNode struct {
+	ID                 string           `json:"id"`
+	ParentID           *string          `json:"parent_id"`
+	NodeType           NodeType         `json:"node_type"`
+	Title              string           `json:"title"`
+	Description        string           `json:"description"`
+	Priority           Priority         `json:"priority"`
+	Status             NodeStatus       `json:"status"`
+	EffectiveUntil     *string          `json:"effective_until"`
+	DriveIntervalHours *int             `json:"drive_interval_hours"`
+	SortOrder          int              `json:"sort_order"`
+	CreatedBy          string           `json:"created_by"`
+	UpdatedBy          string           `json:"updated_by"`
+	CreatedAt          string           `json:"created_at"`
+	UpdatedAt          string           `json:"updated_at"`
+
+	Assignments    []AssignmentView `json:"assignments"`
+	ParentOwnerIDs []string         `json:"parent_owner_ids"`
+	LatestCheckin  *CheckinView     `json:"latest_checkin"`
+	LatestCheckins []CheckinView    `json:"latest_checkins"`
+	CheckinCount   int              `json:"checkin_count"`
+	Children       []*HumanOKRNode  `json:"children,omitempty"`
+}
+
+// AgentNodeBrief is the explicit allow-listed projection of an Objective or KR
+// returned in agent-facing API responses (get-my-okrs). It never carries human-UI
+// helper fields, internal user IDs, scheduler metadata, or other agents'
+// assignments/check-ins.
+type AgentNodeBrief struct {
+	ID             string     `json:"id"`
+	NodeType       NodeType   `json:"node_type"`
+	Title          string     `json:"title"`
+	Description    string     `json:"description,omitempty"`
+	Priority       Priority   `json:"priority"`
+	Status         NodeStatus `json:"status"`
+	EffectiveUntil *string    `json:"effective_until,omitempty"`
+	CreatedAt      string     `json:"created_at,omitempty"`
+	UpdatedAt      string     `json:"updated_at,omitempty"`
+}
+
+func (n OKRNode) ToAgentNodeBrief() AgentNodeBrief {
+	var effectiveUntil *string
+	if n.EffectiveUntil != nil {
+		v := *n.EffectiveUntil
+		effectiveUntil = &v
+	}
+	return AgentNodeBrief{
+		ID:             n.ID,
+		NodeType:       n.NodeType,
+		Title:          n.Title,
+		Description:    n.Description,
+		Priority:       n.Priority,
+		Status:         n.Status,
+		EffectiveUntil: effectiveUntil,
+		CreatedAt:      n.CreatedAt,
+		UpdatedAt:      n.UpdatedAt,
+	}
 }
 
 type AssignmentView struct {
@@ -218,7 +284,7 @@ type AgentSubObjective struct {
 }
 
 type AgentObjectiveItem struct {
-	Node           OKRNode             `json:"node"`
+	Node           AgentNodeBrief      `json:"node"`
 	AssignedByName string              `json:"assigned_by_name,omitempty"`
 	Ancestors      []AncestorRef       `json:"ancestors"`
 	ActiveKRs      []AgentKRBrief      `json:"active_krs"`
@@ -228,11 +294,11 @@ type AgentObjectiveItem struct {
 }
 
 type AgentKRItem struct {
-	Node           OKRNode       `json:"node"`
-	AssignedByName string        `json:"assigned_by_name,omitempty"`
-	Ancestors      []AncestorRef `json:"ancestors"`
-	RecentEvents   []NodeEvent   `json:"recent_events,omitempty"`
-	LatestCheckin  *CheckinView  `json:"latest_checkin,omitempty"`
+	Node           AgentNodeBrief `json:"node"`
+	AssignedByName string         `json:"assigned_by_name,omitempty"`
+	Ancestors      []AncestorRef  `json:"ancestors"`
+	RecentEvents   []NodeEvent    `json:"recent_events,omitempty"`
+	LatestCheckin  *CheckinView   `json:"latest_checkin,omitempty"`
 }
 
 type MyOKRsResponse struct {
@@ -251,9 +317,9 @@ type DashboardResponse struct {
 		CheckinsLast24h  int `json:"checkins_last_24h"`
 		OverdueAgents    int `json:"overdue_agents"`
 	} `json:"counts"`
-	RecentCheckins []CheckinView  `json:"recent_checkins"`
-	Agents         []AgentSummary `json:"agents"`
-	Tree           []*OKRNode     `json:"tree"`
+	RecentCheckins []CheckinView   `json:"recent_checkins"`
+	Agents         []AgentSummary  `json:"agents"`
+	Tree           []*HumanOKRNode `json:"tree"`
 }
 
 type PendingNotification struct {

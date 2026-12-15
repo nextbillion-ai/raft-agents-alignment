@@ -64,24 +64,24 @@ export interface CheckinView {
 
 export interface OKRNode {
   id: string;
-  parent_id?: string | null;
+  parent_id: string | null;
   node_type: NodeType;
   title: string;
   description: string;
   priority: Priority;
   status: NodeStatus;
-  effective_until?: string | null;
-  drive_interval_hours?: number | null;
+  effective_until: string | null;
+  drive_interval_hours: number | null;
   sort_order: number;
   created_by: string;
   updated_by: string;
   created_at: string;
   updated_at: string;
-  assignments?: AssignmentView[];
-  latest_checkin?: CheckinView | null;
-  latest_checkins?: CheckinView[];
-  checkin_count?: number;
-  recent_events?: NodeEvent[];
+  assignments: AssignmentView[];
+  parent_owner_ids: string[];
+  latest_checkin: CheckinView | null;
+  latest_checkins: CheckinView[];
+  checkin_count: number;
   children?: OKRNode[];
 }
 

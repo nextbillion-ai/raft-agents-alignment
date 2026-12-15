@@ -833,3 +833,88 @@ func TestSubtreeEdgeCasesInactiveIntermediateDeepNestingMetadataAndScopedMoves(t
 		t.Fatalf("expected move between owned branches to preserve former parent in summary even when child sorts before ancestor, got %+v", internalKRView.RecentEvents)
 	}
 }
+
+func TestGetHumanTreeAndToHumanNodeContracts(t *testing.T) {
+	ctx := context.Background()
+	st, err := OpenSQLite(filepath.Join(t.TempDir(), "okr.db"))
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+	admin := model.Principal{UserID: "u-owner", Name: "alice", PrincipalType: "human", ServerRole: "owner"}
+
+	if err := st.UpsertAgents(ctx, []model.AgentCache{
+		{AgentID: "ag-owner", AgentName: "owner-agent", DisplayName: "Owner Agent"},
+		{AgentID: "ag-other", AgentName: "other-agent", DisplayName: "Other Agent"},
+	}); err != nil {
+		t.Fatalf("UpsertAgents: %v", err)
+	}
+
+	parentObj, _, err := st.CreateNode(ctx, CreateNodeInput{
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Active Parent Objective",
+		AssigneeIDs: []string{"ag-owner"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("create parentObj: %v", err)
+	}
+	kr, _, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID:    &parentObj.ID,
+		NodeType:    model.NodeTypeKR,
+		Title:       "Completed Focus KR",
+		AssigneeIDs: []string{"ag-owner"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("create kr: %v", err)
+	}
+	completed := model.StatusCompleted
+	updatedKR, _, err := st.UpdateNode(ctx, kr.ID, UpdateNodeInput{Status: &completed}, admin)
+	if err != nil {
+		t.Fatalf("mark kr completed: %v", err)
+	}
+
+	humanKR, err := st.ToHumanNode(ctx, updatedKR)
+	if err != nil {
+		t.Fatalf("ToHumanNode: %v", err)
+	}
+	if len(humanKR.ParentOwnerIDs) != 1 || humanKR.ParentOwnerIDs[0] != "ag-owner" {
+		t.Fatalf("expected ToHumanNode ParentOwnerIDs=[ag-owner], got %v", humanKR.ParentOwnerIDs)
+	}
+	if humanKR.LatestCheckins == nil || humanKR.Assignments == nil {
+		t.Fatalf("expected non-nil slices on HumanOKRNode, got %+v", humanKR)
+	}
+
+	// GetHumanTree(completed) hides the active parent Objective but still hydrates parent_owner_ids.
+	tree, err := st.GetHumanTree(ctx, string(model.StatusCompleted))
+	if err != nil {
+		t.Fatalf("GetHumanTree(completed): %v", err)
+	}
+	if len(tree) != 1 || tree[0].ID != kr.ID {
+		t.Fatalf("expected completed KR as single root when parent is active, got %+v", tree)
+	}
+	if len(tree[0].ParentOwnerIDs) != 1 || tree[0].ParentOwnerIDs[0] != "ag-owner" {
+		t.Fatalf("expected ParentOwnerIDs=[ag-owner] on filtered-out-parent KR, got %v", tree[0].ParentOwnerIDs)
+	}
+
+	// Root Objective gets non-nil empty parent_owner_ids slice.
+	humanParent, err := st.ToHumanNode(ctx, parentObj)
+	if err != nil {
+		t.Fatalf("ToHumanNode(parent): %v", err)
+	}
+	if humanParent.ParentOwnerIDs == nil || len(humanParent.ParentOwnerIDs) != 0 {
+		t.Fatalf("expected non-nil empty ParentOwnerIDs for root Objective, got %#v", humanParent.ParentOwnerIDs)
+	}
+
+	// ToHumanNodes handles empty slice and multi-node batches cleanly.
+	emptyHuman, err := st.ToHumanNodes(ctx, nil)
+	if err != nil || emptyHuman == nil || len(emptyHuman) != 0 {
+		t.Fatalf("ToHumanNodes(nil) = %#v, err=%v", emptyHuman, err)
+	}
+	batch, err := st.ToHumanNodes(ctx, []*model.OKRNode{parentObj, updatedKR})
+	if err != nil || len(batch) != 2 {
+		t.Fatalf("ToHumanNodes(batch) = %d, err=%v", len(batch), err)
+	}
+	if len(batch[0].ParentOwnerIDs) != 0 || len(batch[1].ParentOwnerIDs) != 1 || batch[1].ParentOwnerIDs[0] != "ag-owner" {
+		t.Fatalf("unexpected batch ParentOwnerIDs: parent=%v kr=%v", batch[0].ParentOwnerIDs, batch[1].ParentOwnerIDs)
+	}
+}
