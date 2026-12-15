@@ -46,6 +46,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { APP_NAME, api, isAbortError } from './api';
+import { patchNodeInTree } from './treeState';
 import { AgentsView } from './components/AgentsView';
 import { CheckinsView } from './components/CheckinsView';
 import { initials } from './components/format';
@@ -90,6 +91,10 @@ export default function App() {
   });
   const [syncingAgents, setSyncingAgents] = useState(false);
   const [flushing, setFlushing] = useState(false);
+  const [pendingSaveNodeIds, setPendingSaveNodeIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const pendingSaveNodeIdsRef = useRef<Set<string>>(new Set());
 
   const statusFilterRef = useRef(statusFilter);
   statusFilterRef.current = statusFilter;
@@ -191,6 +196,26 @@ export default function App() {
       void fetchTree(nextStatus, { showLoading: true });
     },
     [fetchTree],
+  );
+
+  const handleUpdateNode = useCallback(
+    async (id: string, payload: Record<string, unknown>): Promise<OKRNode> => {
+      if (pendingSaveNodeIdsRef.current.has(id)) {
+        throw new Error('A save is already in progress for this node');
+      }
+      pendingSaveNodeIdsRef.current.add(id);
+      setPendingSaveNodeIds(new Set(pendingSaveNodeIdsRef.current));
+      try {
+        const updated = await api.updateNode(id, payload);
+        setTree((prev) => patchNodeInTree(prev, updated, statusFilterRef.current));
+        void loadData(statusFilterRef.current);
+        return updated;
+      } finally {
+        pendingSaveNodeIdsRef.current.delete(id);
+        setPendingSaveNodeIds(new Set(pendingSaveNodeIdsRef.current));
+      }
+    },
+    [loadData],
   );
 
   const handleRetryTree = useCallback(() => {
@@ -501,6 +526,8 @@ export default function App() {
               onSelectNodeId={setSelectedNodeId}
               createTarget={createTarget}
               onOpenCreate={setCreateTarget}
+              pendingSaveNodeIds={pendingSaveNodeIds}
+              onUpdateNode={handleUpdateNode}
               onChanged={() => void loadData(statusFilterRef.current)}
             />
           )}

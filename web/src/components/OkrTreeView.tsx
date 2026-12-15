@@ -52,6 +52,8 @@ interface OkrTreeViewProps {
   onSelectNodeId: (id: string | null) => void;
   createTarget: CreateDialogTarget | null;
   onOpenCreate: (target: CreateDialogTarget | null) => void;
+  pendingSaveNodeIds?: ReadonlySet<string>;
+  onUpdateNode?: (id: string, payload: Record<string, unknown>) => Promise<OKRNode>;
   onChanged: () => void;
 }
 
@@ -121,6 +123,8 @@ export function OkrTreeView({
   onSelectNodeId,
   createTarget,
   onOpenCreate,
+  pendingSaveNodeIds,
+  onUpdateNode,
   onChanged,
 }: OkrTreeViewProps) {
   const [search, setSearch] = useState('');
@@ -165,10 +169,15 @@ export function OkrTreeView({
   };
 
   const quickStatus = async (node: OKRNode, nextStatus: NodeStatus) => {
+    if (pendingSaveNodeIds?.has(node.id)) return;
     try {
-      await api.updateNode(node.id, { status: nextStatus });
+      if (onUpdateNode) {
+        await onUpdateNode(node.id, { status: nextStatus });
+      } else {
+        await api.updateNode(node.id, { status: nextStatus });
+        onChanged();
+      }
       toast.success(`Marked "${node.title}" as ${nextStatus}`);
-      onChanged();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Update failed');
     }
@@ -193,10 +202,13 @@ export function OkrTreeView({
     const hasChildren = children.length > 0;
     const isCollapsed = !!collapsed[node.id];
     const isSelected = selectedNodeId === node.id;
+    const isNodeSaving = !!pendingSaveNodeIds?.has(node.id);
     const assignees = node.assignments ?? [];
     const ownOwnerIds = new Set(assignees.map((a) => a.agent_id));
+    const effectiveParentOwnerIds =
+      depth > 0 ? parentOwnerIds : new Set(node.parent_owner_ids ?? []);
     const isFocusKR =
-      node.node_type === 'kr' && assignees.some((a) => parentOwnerIds.has(a.agent_id));
+      node.node_type === 'kr' && assignees.some((a) => effectiveParentOwnerIds.has(a.agent_id));
     const latestCheckins = getNodeLatestCheckins(node);
     const visibleCheckins = latestCheckins.slice(0, 3);
     const hiddenAgentCheckins = Math.max(0, latestCheckins.length - visibleCheckins.length);
@@ -403,15 +415,24 @@ export function OkrTreeView({
                   )}
                   {node.status === 'active' ? (
                     <>
-                      <DropdownMenuItem onClick={() => quickStatus(node, 'completed')}>
+                      <DropdownMenuItem
+                        disabled={isNodeSaving}
+                        onClick={() => quickStatus(node, 'completed')}
+                      >
                         Mark Completed
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => quickStatus(node, 'archived')}>
+                      <DropdownMenuItem
+                        disabled={isNodeSaving}
+                        onClick={() => quickStatus(node, 'archived')}
+                      >
                         Archive
                       </DropdownMenuItem>
                     </>
                   ) : (
-                    <DropdownMenuItem onClick={() => quickStatus(node, 'active')}>
+                    <DropdownMenuItem
+                      disabled={isNodeSaving}
+                      onClick={() => quickStatus(node, 'active')}
+                    >
                       Restore Active
                     </DropdownMenuItem>
                   )}
@@ -628,12 +649,15 @@ export function OkrTreeView({
 
       {selectedNode && (
         <NodeInspector
+          key={selectedNode.id}
           node={selectedNode}
           allNodesFlat={flatNodes}
           agents={agents}
           canEdit={canEdit}
           activeTab={inspectorTab}
           onTabChange={setInspectorTab}
+          saving={pendingSaveNodeIds?.has(selectedNode.id)}
+          onUpdateNode={onUpdateNode}
           onClose={() => onSelectNodeId(null)}
           onUpdated={onChanged}
           onOpenCreate={(t) => onOpenCreate(t)}

@@ -255,4 +255,37 @@ describe('OkrTreeView', () => {
       );
     });
   });
+
+  it('disables row status actions while a save is pending for that node', async () => {
+    const user = userEvent.setup();
+    const obj = makeNode({ id: 'obj-saving', title: 'Saving Objective' });
+    const onUpdateNode = vi.fn();
+
+    renderWithProviders(
+      <OkrTreeView
+        tree={[obj]}
+        statusFilter="active"
+        onStatusFilterChange={vi.fn()}
+        agents={[]}
+        canEdit
+        selectedNodeId={null}
+        onSelectNodeId={vi.fn()}
+        createTarget={null}
+        onOpenCreate={vi.fn()}
+        pendingSaveNodeIds={new Set(['obj-saving'])}
+        onUpdateNode={onUpdateNode}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'More actions' }));
+    const markCompleted = await screen.findByRole('menuitem', { name: 'Mark Completed' });
+    const archiveItem = screen.getByRole('menuitem', { name: 'Archive' });
+
+    expect(markCompleted).toHaveAttribute('aria-disabled', 'true');
+    expect(archiveItem).toHaveAttribute('aria-disabled', 'true');
+
+    await user.click(markCompleted);
+    expect(onUpdateNode).not.toHaveBeenCalled();
+  });
 });
