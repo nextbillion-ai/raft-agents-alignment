@@ -18,6 +18,7 @@ import {
   EmptyStateTitle,
   Input,
   PanelScrollViewport,
+  Spinner,
   helperText,
   toast,
 } from '@botiverse/raft-ui';
@@ -29,6 +30,7 @@ import {
   Copy,
   MoreHorizontal,
   Plus,
+  RefreshCw,
 } from 'lucide-react';
 import { api } from '../api';
 import type { AgentSummary, CheckinView, NodeStatus, OKRNode } from '../types';
@@ -39,6 +41,9 @@ import { NodeInspector, type InspectorTab } from './NodeInspector';
 
 interface OkrTreeViewProps {
   tree: OKRNode[];
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   statusFilter: string;
   onStatusFilterChange: (s: string) => void;
   agents: AgentSummary[];
@@ -105,6 +110,9 @@ function filterTreeByQuery(nodes: OKRNode[], q: string): OKRNode[] {
 
 export function OkrTreeView({
   tree,
+  loading = false,
+  error = null,
+  onRetry,
   statusFilter,
   onStatusFilterChange,
   agents,
@@ -517,6 +525,7 @@ export function OkrTreeView({
                 type="button"
                 size="xs"
                 variant={statusFilter === s ? 'default' : 'ghost'}
+                aria-pressed={statusFilter === s}
                 onClick={() => onStatusFilterChange(s)}
               >
                 {s === 'all' ? 'All' : s.charAt(0).toUpperCase() + s.slice(1)}
@@ -534,7 +543,35 @@ export function OkrTreeView({
         </div>
 
         <PanelScrollViewport className="min-h-0 flex-1">
-          {filteredTree.length === 0 ? (
+          {loading ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex h-full min-h-48 items-center justify-center gap-2.5 text-sm text-foreground-muted"
+            >
+              <Spinner size="sm" />
+              <span>Loading OKRs…</span>
+            </div>
+          ) : error ? (
+            <div className="p-8" role="alert">
+              <EmptyState>
+                <EmptyStateContent>
+                  <EmptyStateTitle>Failed to load OKRs</EmptyStateTitle>
+                  <EmptyStateDescription>
+                    {helperText(error, { why: 'recovery', about: 'OKR tree' })}
+                  </EmptyStateDescription>
+                </EmptyStateContent>
+                {onRetry && (
+                  <EmptyStateActions>
+                    <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+                      <RefreshCw className="size-3.5" />
+                      Retry
+                    </Button>
+                  </EmptyStateActions>
+                )}
+              </EmptyState>
+            </div>
+          ) : filteredTree.length === 0 ? (
             <div className="p-8">
               <EmptyState>
                 <EmptyStateContent>
