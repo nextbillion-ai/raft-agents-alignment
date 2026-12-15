@@ -136,6 +136,7 @@ export default function App() {
         } else {
           const message = err instanceof Error ? err.message : 'Failed to load OKRs';
           if (treeLoadedStatusRef.current !== treeStatus) {
+            treeLoadedStatusRef.current = null;
             setTree([]);
             setTreeError(message);
           }
@@ -268,6 +269,7 @@ export default function App() {
     try {
       await api.logout();
       treeAbortRef.current?.abort();
+      treeLoadedStatusRef.current = null;
       setPrincipal(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Sign out failed');
