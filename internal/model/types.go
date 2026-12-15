@@ -68,6 +68,7 @@ type OKRNode struct {
 
 	// Hydrated associations for API responses
 	Assignments    []AssignmentView `json:"assignments,omitempty"`
+	ParentOwnerIDs []string         `json:"parent_owner_ids,omitempty"`
 	LatestCheckin  *CheckinView     `json:"latest_checkin,omitempty"`
 	LatestCheckins []CheckinView    `json:"latest_checkins,omitempty"`
 	CheckinCount   int              `json:"checkin_count,omitempty"`

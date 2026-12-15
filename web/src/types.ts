@@ -78,6 +78,7 @@ export interface OKRNode {
   created_at: string;
   updated_at: string;
   assignments?: AssignmentView[];
+  parent_owner_ids?: string[];
   latest_checkin?: CheckinView | null;
   latest_checkins?: CheckinView[];
   checkin_count?: number;

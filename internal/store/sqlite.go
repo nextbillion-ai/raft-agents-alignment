@@ -1336,6 +1336,15 @@ FROM okr_nodes WHERE id = ?`, id)
 		return nil, err
 	}
 	n.Assignments = assignMap[n.ID]
+	if n.ParentID != nil {
+		if parentAssigns := assignMap[*n.ParentID]; len(parentAssigns) > 0 {
+			owners := make([]string, 0, len(parentAssigns))
+			for _, a := range parentAssigns {
+				owners = append(owners, a.AgentID)
+			}
+			n.ParentOwnerIDs = owners
+		}
+	}
 	latestMap, countMap, err := s.latestCheckinsByNode(ctx)
 	if err != nil {
 		return nil, err
@@ -1389,6 +1398,15 @@ FROM okr_nodes`
 	}
 	for _, n := range nodes {
 		n.Assignments = assignMap[n.ID]
+		if n.ParentID != nil {
+			if parentAssigns := assignMap[*n.ParentID]; len(parentAssigns) > 0 {
+				owners := make([]string, 0, len(parentAssigns))
+				for _, a := range parentAssigns {
+					owners = append(owners, a.AgentID)
+				}
+				n.ParentOwnerIDs = owners
+			}
+		}
 		if cis := latestMap[n.ID]; len(cis) > 0 {
 			n.LatestCheckins = cis
 			first := cis[0]

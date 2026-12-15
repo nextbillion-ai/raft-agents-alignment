@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -33,6 +33,7 @@ import {
   helperText,
   toast,
 } from '@botiverse/raft-ui';
+import { cn } from '@botiverse/raft-ui/cn';
 import { api } from '../api';
 import type { AgentSummary, NodeType, OKRNode } from '../types';
 import { initials } from './format';
@@ -253,13 +254,14 @@ export function NodeCreateDialog({ target, agents, onClose, onSuccess }: NodeCre
 export interface AssignDialogTarget {
   node: OKRNode;
   parentOwnerIds: Set<string>;
+  triggerEl?: HTMLElement | null;
 }
 
 interface AssignAgentsDialogProps {
   target: AssignDialogTarget | null;
   agents: AgentSummary[];
   onClose: () => void;
-  onSuccess: () => void;
+  onSuccess: (updated: OKRNode) => void;
 }
 
 export function AssignAgentsDialog({
@@ -268,6 +270,8 @@ export function AssignAgentsDialog({
   onClose,
   onSuccess,
 }: AssignAgentsDialogProps) {
+  const [activeTarget, setActiveTarget] = useState<AssignDialogTarget | null>(target);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const [assigneeIds, setAssigneeIds] = useState<string[]>([]);
   const [initialIds, setInitialIds] = useState<string[]>([]);
   const [agentQuery, setAgentQuery] = useState('');
@@ -275,6 +279,8 @@ export function AssignAgentsDialog({
 
   useEffect(() => {
     if (target) {
+      setActiveTarget(target);
+      returnFocusRef.current = target.triggerEl ?? null;
       const current = Array.from(new Set((target.node.assignments ?? []).map((a) => a.agent_id)));
       setAssigneeIds(current);
       setInitialIds(current);
@@ -289,7 +295,7 @@ export function AssignAgentsDialog({
     for (const ag of agents) {
       byId.set(ag.agent_id, ag);
     }
-    for (const assigned of target?.node.assignments ?? []) {
+    for (const assigned of activeTarget?.node.assignments ?? []) {
       if (!byId.has(assigned.agent_id)) {
         byId.set(assigned.agent_id, {
           agent_id: assigned.agent_id,
@@ -300,13 +306,16 @@ export function AssignAgentsDialog({
       }
     }
     return Array.from(byId.values());
-  }, [agents, target]);
+  }, [agents, activeTarget]);
 
   const filteredAgents = useMemo(() => {
     const q = agentQuery.trim().toLowerCase();
     const list = selectableAgents.filter((a) => {
       if (!q) return true;
-      return a.display_name.toLowerCase().includes(q) || a.agent_name.toLowerCase().includes(q);
+      return (
+        a.display_name.toLowerCase().includes(q) ||
+        `@${a.agent_name}`.toLowerCase().includes(q)
+      );
     });
     // Sort initially assigned agents first so current owners are immediately visible
     // without jumping rows when toggling checkboxes.
@@ -324,23 +333,24 @@ export function AssignAgentsDialog({
     return initialIds.some((id) => !set.has(id));
   }, [assigneeIds, initialIds]);
 
-  if (!target) return null;
-
-  const { node, parentOwnerIds } = target;
-  const isKR = node.node_type === 'kr';
+  const shownTarget = target ?? activeTarget;
+  const node = shownTarget?.node ?? null;
+  const parentOwnerIds = shownTarget?.parentOwnerIds ?? new Set<string>();
+  const isKR = node?.node_type === 'kr';
 
   const toggleAgent = (id: string) => {
+    if (submitting) return;
     setAssigneeIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isDirty || submitting) return;
+    if (!node || !isDirty || submitting) return;
     setSubmitting(true);
     try {
-      await api.updateNode(node.id, { assignee_ids: assigneeIds });
+      const updated = await api.updateNode(node.id, { assignee_ids: assigneeIds });
       toast.success(`Updated assignments for "${node.title}"`);
-      onSuccess();
+      onSuccess(updated);
       onClose();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to update assignments');
@@ -351,113 +361,129 @@ export function AssignAgentsDialog({
 
   return (
     <Dialog open={!!target} onOpenChange={(open) => !open && !submitting && onClose()}>
-      <DialogContent size="md">
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-          <DialogHeader>
-            <DialogTitle>Assign Agents</DialogTitle>
-            <DialogClose disabled={submitting} />
-          </DialogHeader>
+      {node && (
+        <DialogContent
+          size="md"
+          finalFocus={() =>
+            returnFocusRef.current && returnFocusRef.current.isConnected
+              ? returnFocusRef.current
+              : undefined
+          }
+        >
+          <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+            <DialogHeader>
+              <DialogTitle>Assign Agents</DialogTitle>
+              <DialogClose disabled={submitting} />
+            </DialogHeader>
 
-          <DialogBody className="space-y-4">
-            <div className="flex items-center gap-2 rounded-md border border-line-hairline bg-layer-subtle px-3 py-2">
-              <Badge
-                appearance="outline"
-                variant="information"
-                className="min-w-7 shrink-0 justify-center"
-              >
-                {isKR ? 'KR' : 'O'}
-              </Badge>
-              <span className="truncate text-sm font-medium text-foreground">{node.title}</span>
-            </div>
+            <DialogBody className="space-y-4">
+              <div className="flex items-center gap-2 rounded-md border border-line-hairline bg-layer-subtle px-3 py-2">
+                <Badge
+                  appearance="outline"
+                  variant="information"
+                  className="min-w-7 shrink-0 justify-center"
+                >
+                  {isKR ? 'KR' : 'O'}
+                </Badge>
+                <span className="truncate text-sm font-medium text-foreground">{node.title}</span>
+              </div>
 
-            <Field>
-              <FieldLabel>Aligned Agents ({assigneeIds.length} selected)</FieldLabel>
-              <FieldDescription>
-                {helperText(
-                  isKR
-                    ? 'Assigning a KR to an agent who already aligns to its parent Objective marks it as ★ FOCUS.'
-                    : 'Agents assigned to an Objective automatically align to all active KRs under it.',
-                  { why: 'consequence', about: 'agent alignment' },
-                )}
-              </FieldDescription>
-              <Input
-                autoFocus
-                value={agentQuery}
-                onChange={(e) => setAgentQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') e.preventDefault();
-                }}
-                placeholder="Filter agents by name or @handle…"
-                className="mt-1"
-              />
-              <ScrollArea
-                className="mt-2 max-h-64 rounded-md border border-line-hairline bg-layer-card"
-                contentClassName="divide-y divide-line-hairline"
-              >
-                {filteredAgents.length === 0 ? (
-                  <div className="px-3 py-4 text-center font-mono text-xs text-foreground">
-                    {selectableAgents.length === 0
-                      ? 'No agents synced yet. Sync agents first in the Agents tab.'
-                      : 'No matching agents.'}
-                  </div>
-                ) : (
-                  filteredAgents.map((ag) => {
-                    const checked = assigneeIds.includes(ag.agent_id);
-                    const isEmphasis = isKR && parentOwnerIds.has(ag.agent_id);
-                    return (
-                      <label
-                        key={ag.agent_id}
-                        className="flex cursor-pointer items-center gap-2.5 px-3 py-2 hover:bg-fill-cell-hover"
-                      >
-                        <Checkbox
-                          checked={checked}
-                          onCheckedChange={() => toggleAgent(ag.agent_id)}
-                        />
-                        <Avatar type="agent" size="xs">
-                          {ag.avatar_url && <AvatarImage src={ag.avatar_url} alt={ag.display_name} />}
-                          <AvatarFallback>{initials(ag.display_name)}</AvatarFallback>
-                        </Avatar>
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm text-foreground">{ag.display_name}</div>
-                          {ag.display_name !== ag.agent_name && (
-                            <div className="truncate font-mono text-[11px] text-foreground-muted">
-                              @{ag.agent_name}
-                            </div>
+              <Field>
+                <FieldLabel>Aligned Agents ({assigneeIds.length} selected)</FieldLabel>
+                <FieldDescription>
+                  {helperText(
+                    isKR
+                      ? 'Assigning a KR to an agent who already aligns to its parent Objective marks it as ★ FOCUS.'
+                      : 'Agents assigned to an Objective automatically align to all active KRs under it.',
+                    { why: 'consequence', about: 'agent alignment' },
+                  )}
+                </FieldDescription>
+                <Input
+                  autoFocus
+                  disabled={submitting}
+                  value={agentQuery}
+                  onChange={(e) => setAgentQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.preventDefault();
+                  }}
+                  placeholder="Filter agents by name or @handle…"
+                  className="mt-1"
+                />
+                <ScrollArea
+                  className="mt-2 max-h-64 rounded-md border border-line-hairline bg-layer-card"
+                  contentClassName="divide-y divide-line-hairline"
+                >
+                  {filteredAgents.length === 0 ? (
+                    <div className="px-3 py-4 text-center font-mono text-xs text-foreground">
+                      {selectableAgents.length === 0
+                        ? 'No agents synced yet. Sync agents first in the Agents tab.'
+                        : 'No matching agents.'}
+                    </div>
+                  ) : (
+                    filteredAgents.map((ag) => {
+                      const checked = assigneeIds.includes(ag.agent_id);
+                      const isEmphasis = isKR && parentOwnerIds.has(ag.agent_id);
+                      return (
+                        <label
+                          key={ag.agent_id}
+                          className={cn(
+                            'flex items-center gap-2.5 px-3 py-2',
+                            submitting
+                              ? 'cursor-not-allowed opacity-60'
+                              : 'cursor-pointer hover:bg-fill-cell-hover',
                           )}
-                        </div>
-                        {isEmphasis && (
-                          <Badge appearance="soft" variant="you" className="shrink-0">
-                            ★ FOCUS
-                          </Badge>
-                        )}
-                      </label>
-                    );
-                  })
-                )}
-              </ScrollArea>
-            </Field>
-          </DialogBody>
+                        >
+                          <Checkbox
+                            checked={checked}
+                            disabled={submitting}
+                            onCheckedChange={() => toggleAgent(ag.agent_id)}
+                          />
+                          <Avatar type="agent" size="xs">
+                            {ag.avatar_url && <AvatarImage src={ag.avatar_url} alt={ag.display_name} />}
+                            <AvatarFallback>{initials(ag.display_name)}</AvatarFallback>
+                          </Avatar>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm text-foreground">{ag.display_name}</div>
+                            {ag.display_name !== ag.agent_name && (
+                              <div className="truncate font-mono text-[11px] text-foreground-muted">
+                                @{ag.agent_name}
+                              </div>
+                            )}
+                          </div>
+                          {isEmphasis && (
+                            <Badge appearance="soft" variant="you" className="shrink-0">
+                              ★ FOCUS
+                            </Badge>
+                          )}
+                        </label>
+                      );
+                    })
+                  )}
+                </ScrollArea>
+              </Field>
+            </DialogBody>
 
-          <DialogFooter>
-            <DialogClose
-              render={
-                <Button type="button" variant="outline" size="sm" disabled={submitting}>
-                  Cancel
-                </Button>
-              }
-            />
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              loading={submitting}
-              disabled={!isDirty}
-            >
-              Save Assignments
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
+            <DialogFooter>
+              <DialogClose
+                render={
+                  <Button type="button" variant="outline" size="sm" disabled={submitting}>
+                    Cancel
+                  </Button>
+                }
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                loading={submitting}
+                disabled={!isDirty}
+              >
+                Save Assignments
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      )}
     </Dialog>
   );
 }

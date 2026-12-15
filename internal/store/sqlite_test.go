@@ -833,3 +833,57 @@ func TestSubtreeEdgeCasesInactiveIntermediateDeepNestingMetadataAndScopedMoves(t
 		t.Fatalf("expected move between owned branches to preserve former parent in summary even when child sorts before ancestor, got %+v", internalKRView.RecentEvents)
 	}
 }
+
+func TestGetTreePreservesParentOwnerIDsWhenParentFilteredOut(t *testing.T) {
+	ctx := context.Background()
+	st, err := OpenSQLite(filepath.Join(t.TempDir(), "okr.db"))
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+	admin := model.Principal{UserID: "u-owner", Name: "alice", PrincipalType: "human", ServerRole: "owner"}
+
+	if err := st.UpsertAgents(ctx, []model.AgentCache{
+		{AgentID: "ag-owner", AgentName: "owner-agent", DisplayName: "Owner Agent"},
+		{AgentID: "ag-other", AgentName: "other-agent", DisplayName: "Other Agent"},
+	}); err != nil {
+		t.Fatalf("UpsertAgents: %v", err)
+	}
+
+	parentObj, _, err := st.CreateNode(ctx, CreateNodeInput{
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Active Parent Objective",
+		AssigneeIDs: []string{"ag-owner"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("create parentObj: %v", err)
+	}
+	kr, _, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID:    &parentObj.ID,
+		NodeType:    model.NodeTypeKR,
+		Title:       "Completed Focus KR",
+		AssigneeIDs: []string{"ag-owner"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("create kr: %v", err)
+	}
+	completed := model.StatusCompleted
+	updatedKR, _, err := st.UpdateNode(ctx, kr.ID, UpdateNodeInput{Status: &completed}, admin)
+	if err != nil {
+		t.Fatalf("mark kr completed: %v", err)
+	}
+	if len(updatedKR.ParentOwnerIDs) != 1 || updatedKR.ParentOwnerIDs[0] != "ag-owner" {
+		t.Fatalf("expected GetNode to populate ParentOwnerIDs=[ag-owner], got %v", updatedKR.ParentOwnerIDs)
+	}
+
+	tree, err := st.GetTree(ctx, "completed")
+	if err != nil {
+		t.Fatalf("GetTree(completed): %v", err)
+	}
+	if len(tree) != 1 || tree[0].ID != kr.ID {
+		t.Fatalf("expected completed KR as single root when parent is active, got %+v", tree)
+	}
+	if len(tree[0].ParentOwnerIDs) != 1 || tree[0].ParentOwnerIDs[0] != "ag-owner" {
+		t.Fatalf("expected ParentOwnerIDs=[ag-owner] on filtered-out-parent KR, got %v", tree[0].ParentOwnerIDs)
+	}
+}

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   AvatarFallback,
@@ -59,6 +59,7 @@ interface OkrTreeViewProps {
   onSelectNodeId: (id: string | null) => void;
   createTarget: CreateDialogTarget | null;
   onOpenCreate: (target: CreateDialogTarget | null) => void;
+  onNodeUpdated?: (updated: OKRNode) => void;
   onChanged: () => void;
 }
 
@@ -128,6 +129,7 @@ export function OkrTreeView({
   onSelectNodeId,
   createTarget,
   onOpenCreate,
+  onNodeUpdated,
   onChanged,
 }: OkrTreeViewProps) {
   const [search, setSearch] = useState('');
@@ -136,6 +138,8 @@ export function OkrTreeView({
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('checkins');
   const [assignTarget, setAssignTarget] = useState<AssignDialogTarget | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<OKRNode | null>(null);
+  const plusTriggerRefs = useRef(new Map<string, HTMLButtonElement>());
+  const moreTriggerRefs = useRef(new Map<string, HTMLButtonElement>());
 
   const flatNodes = useMemo(() => flattenTree(tree), [tree]);
   const agentAvatarById = useMemo(() => {
@@ -203,8 +207,10 @@ export function OkrTreeView({
     const isSelected = selectedNodeId === node.id;
     const assignees = node.assignments ?? [];
     const ownOwnerIds = new Set(assignees.map((a) => a.agent_id));
+    const effectiveParentOwnerIds =
+      depth > 0 ? parentOwnerIds : new Set(node.parent_owner_ids ?? []);
     const isFocusKR =
-      node.node_type === 'kr' && assignees.some((a) => parentOwnerIds.has(a.agent_id));
+      node.node_type === 'kr' && assignees.some((a) => effectiveParentOwnerIds.has(a.agent_id));
     const latestCheckins = getNodeLatestCheckins(node);
     const visibleCheckins = latestCheckins.slice(0, 3);
     const hiddenAgentCheckins = Math.max(0, latestCheckins.length - visibleCheckins.length);
@@ -323,6 +329,10 @@ export function OkrTreeView({
                   <DropdownMenuTrigger
                     render={
                       <Button
+                        ref={(el) => {
+                          if (el) plusTriggerRefs.current.set(node.id, el);
+                          else plusTriggerRefs.current.delete(node.id);
+                        }}
                         type="button"
                         size="icon-xs"
                         variant="ghost"
@@ -356,7 +366,13 @@ export function OkrTreeView({
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
-                      onClick={() => setAssignTarget({ node, parentOwnerIds })}
+                      onClick={() =>
+                        setAssignTarget({
+                          node,
+                          parentOwnerIds: effectiveParentOwnerIds,
+                          triggerEl: plusTriggerRefs.current.get(node.id) ?? null,
+                        })
+                      }
                     >
                       <span className="flex min-w-7 shrink-0 items-center justify-center">
                         <UserPlus className="size-3.5" />
@@ -372,7 +388,13 @@ export function OkrTreeView({
                   variant="ghost"
                   aria-label="Assign Agents"
                   title="Assign Agents"
-                  onClick={() => setAssignTarget({ node, parentOwnerIds })}
+                  onClick={(e) =>
+                    setAssignTarget({
+                      node,
+                      parentOwnerIds: effectiveParentOwnerIds,
+                      triggerEl: e.currentTarget,
+                    })
+                  }
                 >
                   <Plus className="size-3.5" />
                 </Button>
@@ -381,6 +403,10 @@ export function OkrTreeView({
                 <DropdownMenuTrigger
                   render={
                     <Button
+                      ref={(el) => {
+                        if (el) moreTriggerRefs.current.set(node.id, el);
+                        else moreTriggerRefs.current.delete(node.id);
+                      }}
                       type="button"
                       size="icon-xs"
                       variant="ghost"
@@ -392,7 +418,13 @@ export function OkrTreeView({
                 />
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem
-                    onClick={() => setAssignTarget({ node, parentOwnerIds })}
+                    onClick={() =>
+                      setAssignTarget({
+                        node,
+                        parentOwnerIds: effectiveParentOwnerIds,
+                        triggerEl: moreTriggerRefs.current.get(node.id) ?? null,
+                      })
+                    }
                   >
                     <UserPlus className="size-3.5" />
                     Assign Agents
@@ -694,7 +726,10 @@ export function OkrTreeView({
         target={assignTarget}
         agents={agents}
         onClose={() => setAssignTarget(null)}
-        onSuccess={onChanged}
+        onSuccess={(updated) => {
+          onNodeUpdated?.(updated);
+          onChanged();
+        }}
       />
 
       <DeleteNodeAlert

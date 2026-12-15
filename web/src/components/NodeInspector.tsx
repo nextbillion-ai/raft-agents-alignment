@@ -260,8 +260,13 @@ export function NodeInspector({
   );
 
   const parentOwnerIds = useMemo(
-    () => new Set((parentNode?.assignments ?? []).map((a) => a.agent_id)),
-    [parentNode],
+    () =>
+      new Set(
+        parentNode
+          ? (parentNode.assignments ?? []).map((a) => a.agent_id)
+          : (node.parent_owner_ids ?? []),
+      ),
+    [parentNode, node.parent_owner_ids],
   );
 
   const parentHasActiveKRs = useMemo(() => {

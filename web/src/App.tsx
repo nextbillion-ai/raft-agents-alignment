@@ -64,6 +64,30 @@ import type {
 
 type NavTab = 'tree' | 'checkins' | 'agents' | 'settings';
 
+function patchNodeInTree(nodes: OKRNode[], updated: OKRNode): OKRNode[] {
+  const updatedOwnerIds = (updated.assignments ?? []).map((a) => a.agent_id);
+  return nodes.map((n) => {
+    const nextChildren = n.children ? patchNodeInTree(n.children, updated) : n.children;
+    if (n.id === updated.id) {
+      return {
+        ...n,
+        ...updated,
+        assignments: updated.assignments ?? [],
+        parent_owner_ids: updated.parent_owner_ids ?? [],
+        children: nextChildren?.map((c) =>
+          c.parent_id === updated.id ? { ...c, parent_owner_ids: updatedOwnerIds } : c,
+        ),
+      };
+    }
+    const nextNode =
+      n.parent_id === updated.id ? { ...n, parent_owner_ids: updatedOwnerIds } : n;
+    if (nextChildren !== n.children) {
+      return { ...nextNode, children: nextChildren };
+    }
+    return nextNode;
+  });
+}
+
 export default function App() {
   const { resolvedMode, setMode } = useTheme();
 
@@ -501,6 +525,7 @@ export default function App() {
               onSelectNodeId={setSelectedNodeId}
               createTarget={createTarget}
               onOpenCreate={setCreateTarget}
+              onNodeUpdated={(updated) => setTree((prev) => patchNodeInTree(prev, updated))}
               onChanged={() => void loadData(statusFilterRef.current)}
             />
           )}
