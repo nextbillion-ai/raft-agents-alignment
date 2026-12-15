@@ -30,6 +30,7 @@ import {
   Copy,
   MoreHorizontal,
   Plus,
+  RefreshCw,
 } from 'lucide-react';
 import { api } from '../api';
 import type { AgentSummary, CheckinView, NodeStatus, OKRNode } from '../types';
@@ -41,6 +42,8 @@ import { NodeInspector, type InspectorTab } from './NodeInspector';
 interface OkrTreeViewProps {
   tree: OKRNode[];
   loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   statusFilter: string;
   onStatusFilterChange: (s: string) => void;
   agents: AgentSummary[];
@@ -108,6 +111,8 @@ function filterTreeByQuery(nodes: OKRNode[], q: string): OKRNode[] {
 export function OkrTreeView({
   tree,
   loading = false,
+  error = null,
+  onRetry,
   statusFilter,
   onStatusFilterChange,
   agents,
@@ -546,6 +551,25 @@ export function OkrTreeView({
             >
               <Spinner size="sm" />
               <span>Loading OKRs…</span>
+            </div>
+          ) : error ? (
+            <div className="p-8" role="alert">
+              <EmptyState>
+                <EmptyStateContent>
+                  <EmptyStateTitle>Failed to load OKRs</EmptyStateTitle>
+                  <EmptyStateDescription>
+                    {helperText(error, { why: 'recovery', about: 'OKR tree' })}
+                  </EmptyStateDescription>
+                </EmptyStateContent>
+                {onRetry && (
+                  <EmptyStateActions>
+                    <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+                      <RefreshCw className="size-3.5" />
+                      Retry
+                    </Button>
+                  </EmptyStateActions>
+                )}
+              </EmptyState>
             </div>
           ) : filteredTree.length === 0 ? (
             <div className="p-8">

@@ -74,7 +74,7 @@ export default function App() {
   const [tab, setTab] = useState<NavTab>('tree');
   const [statusFilter, setStatusFilter] = useState<string>('active');
   const [treeLoading, setTreeLoading] = useState(false);
-  const [treeError, setTreeError] = useState(false);
+  const [treeError, setTreeError] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [createTarget, setCreateTarget] = useState<CreateDialogTarget | null>(null);
 
@@ -95,104 +95,107 @@ export default function App() {
   statusFilterRef.current = statusFilter;
   const treeErrorRef = useRef(treeError);
   treeErrorRef.current = treeError;
+  const treeLoadedStatusRef = useRef<string | null>(null);
   const treeAbortRef = useRef<AbortController | null>(null);
   const treeRequestSeqRef = useRef(0);
 
-  const loadData = useCallback(async (treeStatus: string, parentSignal?: AbortSignal) => {
-    if (parentSignal?.aborted) return;
-
-    treeAbortRef.current?.abort();
-    const treeController = new AbortController();
-    treeAbortRef.current = treeController;
-    const seq = ++treeRequestSeqRef.current;
-
-    const onParentAbort = () => treeController.abort();
-    parentSignal?.addEventListener('abort', onParentAbort, { once: true });
-
-    const metaPromise = Promise.all([
-      api.dashboard(parentSignal),
-      api.settings(parentSignal),
-      api.dispatchLogs(parentSignal),
-      api.pendingNotifications(parentSignal),
-    ]).then(([dash, stRes, logRes, pendRes]) => {
+  const fetchTree = useCallback(
+    async (
+      treeStatus: string,
+      options?: { showLoading?: boolean; parentSignal?: AbortSignal },
+    ) => {
+      const parentSignal = options?.parentSignal;
       if (parentSignal?.aborted) return;
-      setDashboard(dash);
-      setAgents(dash.agents ?? []);
-      setSettings(stRes);
-      setLogs(logRes.logs ?? []);
-      setPending(pendRes);
-    });
 
-    const treePromise = api
-      .tree(treeStatus, treeController.signal)
-      .then((treeRes) => {
-        if (treeController.signal.aborted || treeRequestSeqRef.current !== seq) return;
-        setTree(treeRes.tree ?? []);
-        setTreeError(false);
-        setTreeLoading(false);
-      })
-      .catch((err) => {
-        if (isAbortError(err) || treeController.signal.aborted || treeRequestSeqRef.current !== seq) {
-          return;
-        }
-        throw err;
-      });
+      treeAbortRef.current?.abort();
+      const controller = new AbortController();
+      treeAbortRef.current = controller;
+      const seq = ++treeRequestSeqRef.current;
 
-    try {
-      await Promise.all([metaPromise, treePromise]);
-    } catch (err) {
-      if (isAbortError(err) || parentSignal?.aborted) return;
-      if (err instanceof Error && err.message === 'UNAUTHORIZED') {
-        setPrincipal(null);
-      } else {
-        toast.error(err instanceof Error ? err.message : 'Failed to load OKR data');
+      const onParentAbort = () => controller.abort();
+      parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+
+      if (options?.showLoading) {
+        setTreeError(null);
+        setTreeLoading(true);
       }
-      if (!treeController.signal.aborted && treeRequestSeqRef.current === seq) {
-        setTreeLoading(false);
-      }
-    } finally {
-      parentSignal?.removeEventListener('abort', onParentAbort);
-    }
-  }, []);
 
-  const handleStatusFilterChange = useCallback((nextStatus: string) => {
-    if (nextStatus === statusFilterRef.current && !treeErrorRef.current) {
-      return;
-    }
-
-    // Cancel any previous in-flight tree request before switching tabs.
-    treeAbortRef.current?.abort();
-    const controller = new AbortController();
-    treeAbortRef.current = controller;
-    const seq = ++treeRequestSeqRef.current;
-
-    statusFilterRef.current = nextStatus;
-    setStatusFilter(nextStatus);
-    setTreeError(false);
-    setTreeLoading(true);
-
-    api
-      .tree(nextStatus, controller.signal)
-      .then((treeRes) => {
+      try {
+        const treeRes = await api.tree(treeStatus, controller.signal);
         if (controller.signal.aborted || treeRequestSeqRef.current !== seq) return;
+        treeLoadedStatusRef.current = treeStatus;
         setTree(treeRes.tree ?? []);
-        setTreeError(false);
+        setTreeError(null);
         setTreeLoading(false);
-      })
-      .catch((err) => {
+      } catch (err) {
         if (isAbortError(err) || controller.signal.aborted || treeRequestSeqRef.current !== seq) {
           return;
         }
         if (err instanceof Error && err.message === 'UNAUTHORIZED') {
           setPrincipal(null);
         } else {
-          setTree([]);
-          setTreeError(true);
-          toast.error(err instanceof Error ? err.message : 'Failed to load OKRs');
+          const message = err instanceof Error ? err.message : 'Failed to load OKRs';
+          if (treeLoadedStatusRef.current !== treeStatus) {
+            setTree([]);
+            setTreeError(message);
+          }
+          toast.error(message);
         }
         setTreeLoading(false);
-      });
-  }, []);
+      } finally {
+        parentSignal?.removeEventListener('abort', onParentAbort);
+      }
+    },
+    [],
+  );
+
+  const loadData = useCallback(
+    async (treeStatus: string, parentSignal?: AbortSignal) => {
+      if (parentSignal?.aborted) return;
+
+      const metaPromise = Promise.all([
+        api.dashboard(parentSignal),
+        api.settings(parentSignal),
+        api.dispatchLogs(parentSignal),
+        api.pendingNotifications(parentSignal),
+      ])
+        .then(([dash, stRes, logRes, pendRes]) => {
+          if (parentSignal?.aborted) return;
+          setDashboard(dash);
+          setAgents(dash.agents ?? []);
+          setSettings(stRes);
+          setLogs(logRes.logs ?? []);
+          setPending(pendRes);
+        })
+        .catch((err) => {
+          if (isAbortError(err) || parentSignal?.aborted) return;
+          if (err instanceof Error && err.message === 'UNAUTHORIZED') {
+            setPrincipal(null);
+          } else {
+            toast.error(err instanceof Error ? err.message : 'Failed to load OKR data');
+          }
+        });
+
+      await Promise.all([metaPromise, fetchTree(treeStatus, { parentSignal })]);
+    },
+    [fetchTree],
+  );
+
+  const handleStatusFilterChange = useCallback(
+    (nextStatus: string) => {
+      if (nextStatus === statusFilterRef.current && !treeErrorRef.current) {
+        return;
+      }
+      statusFilterRef.current = nextStatus;
+      setStatusFilter(nextStatus);
+      void fetchTree(nextStatus, { showLoading: true });
+    },
+    [fetchTree],
+  );
+
+  const handleRetryTree = useCallback(() => {
+    void fetchTree(statusFilterRef.current, { showLoading: true });
+  }, [fetchTree]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -262,9 +265,13 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    treeAbortRef.current?.abort();
-    await api.logout();
-    setPrincipal(null);
+    try {
+      await api.logout();
+      treeAbortRef.current?.abort();
+      setPrincipal(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Sign out failed');
+    }
   };
 
   const handleOpenNodeFromCheckin = (nodeId: string) => {
@@ -484,6 +491,8 @@ export default function App() {
             <OkrTreeView
               tree={tree}
               loading={treeLoading}
+              error={treeError}
+              onRetry={handleRetryTree}
               statusFilter={statusFilter}
               onStatusFilterChange={handleStatusFilterChange}
               agents={agents}
