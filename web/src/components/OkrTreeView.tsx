@@ -703,6 +703,7 @@ export function OkrTreeView({
           activeTab={inspectorTab}
           onTabChange={setInspectorTab}
           onClose={() => onSelectNodeId(null)}
+          onNodeUpdated={onNodeUpdated}
           onUpdated={onChanged}
           onOpenCreate={(t) => onOpenCreate(t)}
           onRequestDelete={(n) => setDeleteTarget(n)}

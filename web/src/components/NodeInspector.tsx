@@ -70,6 +70,7 @@ interface NodeInspectorProps {
   activeTab?: InspectorTab;
   onTabChange?: (tab: InspectorTab) => void;
   onClose: () => void;
+  onNodeUpdated?: (updated: OKRNode) => void;
   onUpdated: () => void;
   onOpenCreate: (target: CreateDialogTarget) => void;
   onRequestDelete: (node: OKRNode) => void;
@@ -125,6 +126,7 @@ export function NodeInspector({
   activeTab,
   onTabChange,
   onClose,
+  onNodeUpdated,
   onUpdated,
   onOpenCreate,
   onRequestDelete,
@@ -155,8 +157,9 @@ export function NodeInspector({
     (node.assignments ?? []).map((a) => a.agent_id),
   );
   const [agentQuery, setAgentQuery] = useState('');
-  const [savingNodeId, setSavingNodeId] = useState<string | null>(null);
-  const saving = savingNodeId === node.id;
+  const [savingNodeIds, setSavingNodeIds] = useState<Set<string>>(() => new Set());
+  const savingNodeIdsRef = useRef<Set<string>>(new Set());
+  const saving = savingNodeIds.has(node.id);
   const [copyingKRs, setCopyingKRs] = useState(false);
 
   const [checkins, setCheckins] = useState<CheckinView[]>([]);
@@ -331,8 +334,8 @@ export function NodeInspector({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit || !title.trim() || saving) return;
     const targetNodeId = node.id;
+    if (!canEdit || !title.trim() || savingNodeIdsRef.current.has(targetNodeId)) return;
     const submittedTitle = title;
     const submittedDescription = description;
     const submittedStatus = status;
@@ -341,7 +344,12 @@ export function NodeInspector({
     const submittedDriveInterval = driveInterval;
     const submittedAssigneeIds = assigneeIds;
 
-    setSavingNodeId(targetNodeId);
+    savingNodeIdsRef.current.add(targetNodeId);
+    setSavingNodeIds((prev) => {
+      const next = new Set(prev);
+      next.add(targetNodeId);
+      return next;
+    });
     try {
       const parsedInterval = submittedDriveInterval.trim()
         ? Number(submittedDriveInterval.trim())
@@ -415,12 +423,19 @@ export function NodeInspector({
             : curr,
         );
       }
+      onNodeUpdated?.(updated);
       toast.success('Changes saved');
       onUpdated();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Save failed');
     } finally {
-      setSavingNodeId((curr) => (curr === targetNodeId ? null : curr));
+      savingNodeIdsRef.current.delete(targetNodeId);
+      setSavingNodeIds((prev) => {
+        if (!prev.has(targetNodeId)) return prev;
+        const next = new Set(prev);
+        next.delete(targetNodeId);
+        return next;
+      });
     }
   };
 
