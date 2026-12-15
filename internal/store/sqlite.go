@@ -1398,15 +1398,6 @@ FROM okr_nodes`
 	}
 	for _, n := range nodes {
 		n.Assignments = assignMap[n.ID]
-		if n.ParentID != nil {
-			if parentAssigns := assignMap[*n.ParentID]; len(parentAssigns) > 0 {
-				owners := make([]string, 0, len(parentAssigns))
-				for _, a := range parentAssigns {
-					owners = append(owners, a.AgentID)
-				}
-				n.ParentOwnerIDs = owners
-			}
-		}
 		if cis := latestMap[n.ID]; len(cis) > 0 {
 			n.LatestCheckins = cis
 			first := cis[0]
@@ -1422,9 +1413,22 @@ func (s *SQLiteStore) GetTree(ctx context.Context, statusFilter string) ([]*mode
 	if err != nil {
 		return nil, err
 	}
+	assignMap, err := s.listAssignmentsMap(ctx)
+	if err != nil {
+		return nil, err
+	}
 	byID := make(map[string]*model.OKRNode, len(nodes))
 	for _, n := range nodes {
 		n.Children = nil
+		if n.ParentID != nil {
+			if parentAssigns := assignMap[*n.ParentID]; len(parentAssigns) > 0 {
+				owners := make([]string, 0, len(parentAssigns))
+				for _, a := range parentAssigns {
+					owners = append(owners, a.AgentID)
+				}
+				n.ParentOwnerIDs = owners
+			}
+		}
 		byID[n.ID] = n
 	}
 	var roots []*model.OKRNode

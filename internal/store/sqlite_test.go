@@ -886,4 +886,25 @@ func TestGetTreePreservesParentOwnerIDsWhenParentFilteredOut(t *testing.T) {
 	if len(tree[0].ParentOwnerIDs) != 1 || tree[0].ParentOwnerIDs[0] != "ag-owner" {
 		t.Fatalf("expected ParentOwnerIDs=[ag-owner] on filtered-out-parent KR, got %v", tree[0].ParentOwnerIDs)
 	}
+
+	// Standalone KR agent responses must NOT expose parent Objective owner IDs.
+	standaloneKR, _, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID:    &parentObj.ID,
+		NodeType:    model.NodeTypeKR,
+		Title:       "Standalone KR for Other Agent",
+		AssigneeIDs: []string{"ag-other"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("create standaloneKR: %v", err)
+	}
+	objs, standalone, err := st.GetAgentOKRs(ctx, "ag-other", false)
+	if err != nil {
+		t.Fatalf("GetAgentOKRs(ag-other): %v", err)
+	}
+	if len(objs) != 0 || len(standalone) != 1 || standalone[0].Node.ID != standaloneKR.ID {
+		t.Fatalf("expected 1 standalone KR for ag-other, got objs=%d standalone=%d", len(objs), len(standalone))
+	}
+	if len(standalone[0].Node.ParentOwnerIDs) != 0 {
+		t.Fatalf("expected standalone KR agent response to omit ParentOwnerIDs, got %v", standalone[0].Node.ParentOwnerIDs)
+	}
 }

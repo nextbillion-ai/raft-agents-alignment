@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   AvatarFallback,
@@ -95,6 +95,16 @@ function eventVariant(t: NodeEventType): TimelineItemVariant {
   }
 }
 
+function sameIDSet(a: string[], b: string[]): boolean {
+  const setA = new Set(a);
+  const setB = new Set(b);
+  if (setA.size !== setB.size) return false;
+  for (const id of setA) {
+    if (!setB.has(id)) return false;
+  }
+  return true;
+}
+
 function collectDescendantIds(root: OKRNode): Set<string> {
   const ids = new Set<string>();
   const walk = (n: OKRNode) => {
@@ -154,16 +164,41 @@ export function NodeInspector({
   const [pendingDispatches, setPendingDispatches] = useState<NodePendingDispatch[]>([]);
   const [flushingPending, setFlushingPending] = useState(false);
   const [loadingSub, setLoadingSub] = useState(false);
+  const prevNodeRef = useRef<OKRNode>(node);
 
   useEffect(() => {
-    setTitle(node.title);
-    setDescription(node.description);
-    setStatus(node.status);
-    setParentId(node.parent_id ?? '');
-    setEffectiveUntil(node.effective_until ?? '');
-    setDriveInterval(node.drive_interval_hours ? String(node.drive_interval_hours) : '');
-    setAssigneeIds((node.assignments ?? []).map((a) => a.agent_id));
-    setAgentQuery('');
+    const prev = prevNodeRef.current;
+    prevNodeRef.current = node;
+
+    const nextParentId = node.parent_id ?? '';
+    const nextEffectiveUntil = node.effective_until ?? '';
+    const nextDriveInterval = node.drive_interval_hours ? String(node.drive_interval_hours) : '';
+    const nextAssigneeIds = (node.assignments ?? []).map((a) => a.agent_id);
+
+    if (prev.id !== node.id) {
+      setTitle(node.title);
+      setDescription(node.description);
+      setStatus(node.status);
+      setParentId(nextParentId);
+      setEffectiveUntil(nextEffectiveUntil);
+      setDriveInterval(nextDriveInterval);
+      setAssigneeIds(nextAssigneeIds);
+      setAgentQuery('');
+      return;
+    }
+
+    const prevParentId = prev.parent_id ?? '';
+    const prevEffectiveUntil = prev.effective_until ?? '';
+    const prevDriveInterval = prev.drive_interval_hours ? String(prev.drive_interval_hours) : '';
+    const prevAssigneeIds = (prev.assignments ?? []).map((a) => a.agent_id);
+
+    setTitle((curr) => (curr === prev.title ? node.title : curr));
+    setDescription((curr) => (curr === prev.description ? node.description : curr));
+    setStatus((curr) => (curr === prev.status ? node.status : curr));
+    setParentId((curr) => (curr === prevParentId ? nextParentId : curr));
+    setEffectiveUntil((curr) => (curr === prevEffectiveUntil ? nextEffectiveUntil : curr));
+    setDriveInterval((curr) => (curr === prevDriveInterval ? nextDriveInterval : curr));
+    setAssigneeIds((curr) => (sameIDSet(curr, prevAssigneeIds) ? nextAssigneeIds : curr));
   }, [node]);
 
   useEffect(() => {
@@ -319,7 +354,15 @@ export function NodeInspector({
         payload.drive_interval_hours = parsedInterval;
       }
 
-      await api.updateNode(node.id, payload);
+      const updated = await api.updateNode(node.id, payload);
+      prevNodeRef.current = updated;
+      setTitle(updated.title);
+      setDescription(updated.description);
+      setStatus(updated.status);
+      setParentId(updated.parent_id ?? '');
+      setEffectiveUntil(updated.effective_until ?? '');
+      setDriveInterval(updated.drive_interval_hours ? String(updated.drive_interval_hours) : '');
+      setAssigneeIds((updated.assignments ?? []).map((a) => a.agent_id));
       toast.success('Changes saved');
       onUpdated();
     } catch (err) {
