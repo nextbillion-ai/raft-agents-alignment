@@ -108,6 +108,63 @@ describe('NodeInspector', () => {
     expect(screen.getByText('Aligned Agents (1)')).toBeInTheDocument();
   });
 
+  it('adopts a server rename when local title only has a trailing space so description save does not revert it', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
+    vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });
+
+    const node = makeNode({ id: 'obj-1', title: 'Original Title', description: 'Old desc' });
+    const onUpdateNode = vi
+      .fn()
+      .mockResolvedValue(makeNode({ ...node, title: 'Renamed By Teammate', description: 'New desc' }));
+
+    const { rerender } = renderWithProviders(
+      <NodeInspector
+        node={node}
+        allNodesFlat={[node]}
+        agents={[]}
+        canEdit
+        activeTab="details"
+        onUpdateNode={onUpdateNode}
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+        onOpenCreate={vi.fn()}
+        onRequestDelete={vi.fn()}
+      />,
+    );
+
+    // Add only a trailing space to title (normalized value equals server title)
+    const titleInput = screen.getByDisplayValue('Original Title');
+    await user.type(titleInput, ' ');
+
+    const renamedNode = makeNode({ ...node, title: 'Renamed By Teammate' });
+    rerender(
+      <NodeInspector
+        node={renamedNode}
+        allNodesFlat={[renamedNode]}
+        agents={[]}
+        canEdit
+        activeTab="details"
+        onUpdateNode={onUpdateNode}
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+        onOpenCreate={vi.fn()}
+        onRequestDelete={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByDisplayValue('Renamed By Teammate')).toBeInTheDocument();
+
+    const descInput = screen.getByDisplayValue('Old desc');
+    await user.clear(descInput);
+    await user.type(descInput, 'New desc');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(onUpdateNode).toHaveBeenCalledWith('obj-1', { description: 'New desc' });
+    });
+  });
+
   it('shows FOCUS badge for a KR whose parent Objective is filtered out using parent_owner_ids', () => {
     vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
     vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });

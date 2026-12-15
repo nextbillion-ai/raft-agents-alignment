@@ -202,15 +202,17 @@ export function NodeInspector({
 
     const prevParentId = prev.parent_id ?? '';
     const prevEffectiveUntil = prev.effective_until ?? '';
-    const prevDriveInterval = prev.drive_interval_hours ? String(prev.drive_interval_hours) : '';
+    const prevDriveInterval = prev.drive_interval_hours ?? null;
     const prevAssigneeIds = (prev.assignments ?? []).map((a) => a.agent_id);
 
-    setTitle((curr) => (curr === prev.title ? node.title : curr));
-    setDescription((curr) => (curr === prev.description ? node.description : curr));
+    setTitle((curr) => (curr.trim() === prev.title ? node.title : curr));
+    setDescription((curr) => (curr.trim() === prev.description ? node.description : curr));
     setStatus((curr) => (curr === prev.status ? node.status : curr));
     setParentId((curr) => (curr === prevParentId ? nextParentId : curr));
-    setEffectiveUntil((curr) => (curr === prevEffectiveUntil ? nextEffectiveUntil : curr));
-    setDriveInterval((curr) => (curr === prevDriveInterval ? nextDriveInterval : curr));
+    setEffectiveUntil((curr) => (curr.trim() === prevEffectiveUntil ? nextEffectiveUntil : curr));
+    setDriveInterval((curr) =>
+      normalizeDriveInterval(curr) === prevDriveInterval ? nextDriveInterval : curr,
+    );
     setAssigneeIds((curr) => (sameIDSet(curr, prevAssigneeIds) ? nextAssigneeIds : curr));
   }, [node]);
 
@@ -402,13 +404,15 @@ export function NodeInspector({
         ? await onUpdateNode(node.id, payload)
         : await api.updateNode(node.id, payload);
       if (mountedRef.current) {
-        setTitle((curr) => (curr === submittedTitle ? updated.title : curr));
-        setDescription((curr) => (curr === submittedDescription ? updated.description : curr));
+        setTitle((curr) => (curr.trim() === submittedTitle.trim() ? updated.title : curr));
+        setDescription((curr) =>
+          curr.trim() === submittedDescription.trim() ? updated.description : curr,
+        );
         setEffectiveUntil((curr) =>
-          curr === submittedEffectiveUntil ? (updated.effective_until ?? '') : curr,
+          curr.trim() === submittedEffectiveUntil.trim() ? (updated.effective_until ?? '') : curr,
         );
         setDriveInterval((curr) =>
-          curr === submittedDriveInterval
+          normalizeDriveInterval(curr) === normalizeDriveInterval(submittedDriveInterval)
             ? updated.drive_interval_hours
               ? String(updated.drive_interval_hours)
               : ''

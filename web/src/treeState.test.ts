@@ -66,6 +66,73 @@ describe('treeState', () => {
     expect(next[0].children?.[0].parent_owner_ids).toEqual(['ag-a', 'ag-b']);
   });
 
+  it('moves a reparented KR under its new parent Objective', () => {
+    const geo = makeAgent({ agent_id: 'ag-geo', agent_name: 'geo', display_name: 'Geo' });
+    const kr = makeNode({
+      id: 'kr-1',
+      parent_id: 'obj-a',
+      node_type: 'kr',
+      title: 'Movable KR',
+      parent_owner_ids: ['ag-geo'],
+    });
+    const objA = makeNode({
+      id: 'obj-a',
+      title: 'Objective A',
+      assignments: [makeAssignment('obj-a', geo)],
+      children: [kr],
+    });
+    const objB = makeNode({
+      id: 'obj-b',
+      title: 'Objective B',
+      assignments: [],
+      children: [],
+    });
+
+    const movedKR = makeNode({
+      ...kr,
+      parent_id: 'obj-b',
+      parent_owner_ids: [],
+    });
+
+    const next = patchNodeInTree([objA, objB], movedKR, 'active');
+    expect(next).toHaveLength(2);
+    expect(next[0].id).toBe('obj-a');
+    expect(next[0].children).toBeUndefined();
+    expect(next[1].id).toBe('obj-b');
+    expect(next[1].children?.map((c) => c.id)).toEqual(['kr-1']);
+    expect(next[1].children?.[0].parent_owner_ids).toEqual([]);
+  });
+
+  it('filters out nodes that leave the displayed status filter and promotes matching children', () => {
+    const geo = makeAgent({ agent_id: 'ag-geo', agent_name: 'geo', display_name: 'Geo' });
+    const activeKR = makeNode({
+      id: 'kr-active',
+      parent_id: 'obj-1',
+      node_type: 'kr',
+      status: 'active',
+      title: 'Still Active KR',
+      parent_owner_ids: ['ag-geo'],
+    });
+    const obj = makeNode({
+      id: 'obj-1',
+      title: 'Objective To Complete',
+      status: 'active',
+      assignments: [makeAssignment('obj-1', geo)],
+      children: [activeKR],
+    });
+
+    const completedObj = makeNode({
+      ...obj,
+      status: 'completed',
+      children: undefined,
+    });
+
+    const next = patchNodeInTree([obj], completedObj, 'active');
+    expect(next).toHaveLength(1);
+    expect(next[0].id).toBe('kr-active');
+    expect(next[0].parent_owner_ids).toEqual(['ag-geo']);
+  });
+
   it('compares ID sets ignoring order and duplicates', () => {
     expect(sameIDSet(['a', 'b'], ['b', 'a'])).toBe(true);
     expect(sameIDSet(['a', 'a'], ['a'])).toBe(true);

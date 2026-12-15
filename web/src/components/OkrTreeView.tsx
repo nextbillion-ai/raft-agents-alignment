@@ -169,6 +169,7 @@ export function OkrTreeView({
   };
 
   const quickStatus = async (node: OKRNode, nextStatus: NodeStatus) => {
+    if (pendingSaveNodeIds?.has(node.id)) return;
     try {
       if (onUpdateNode) {
         await onUpdateNode(node.id, { status: nextStatus });
@@ -201,6 +202,7 @@ export function OkrTreeView({
     const hasChildren = children.length > 0;
     const isCollapsed = !!collapsed[node.id];
     const isSelected = selectedNodeId === node.id;
+    const isNodeSaving = !!pendingSaveNodeIds?.has(node.id);
     const assignees = node.assignments ?? [];
     const ownOwnerIds = new Set(assignees.map((a) => a.agent_id));
     const effectiveParentOwnerIds =
@@ -413,15 +415,24 @@ export function OkrTreeView({
                   )}
                   {node.status === 'active' ? (
                     <>
-                      <DropdownMenuItem onClick={() => quickStatus(node, 'completed')}>
+                      <DropdownMenuItem
+                        disabled={isNodeSaving}
+                        onClick={() => quickStatus(node, 'completed')}
+                      >
                         Mark Completed
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => quickStatus(node, 'archived')}>
+                      <DropdownMenuItem
+                        disabled={isNodeSaving}
+                        onClick={() => quickStatus(node, 'archived')}
+                      >
                         Archive
                       </DropdownMenuItem>
                     </>
                   ) : (
-                    <DropdownMenuItem onClick={() => quickStatus(node, 'active')}>
+                    <DropdownMenuItem
+                      disabled={isNodeSaving}
+                      onClick={() => quickStatus(node, 'active')}
+                    >
                       Restore Active
                     </DropdownMenuItem>
                   )}

@@ -207,7 +207,7 @@ export default function App() {
       setPendingSaveNodeIds(new Set(pendingSaveNodeIdsRef.current));
       try {
         const updated = await api.updateNode(id, payload);
-        setTree((prev) => patchNodeInTree(prev, updated));
+        setTree((prev) => patchNodeInTree(prev, updated, statusFilterRef.current));
         void loadData(statusFilterRef.current);
         return updated;
       } finally {
