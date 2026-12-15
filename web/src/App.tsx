@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Avatar,
   AvatarFallback,
@@ -45,7 +45,7 @@ import {
   Settings,
   Sun,
 } from 'lucide-react';
-import { APP_NAME, api } from './api';
+import { APP_NAME, api, isAbortError } from './api';
 import { AgentsView } from './components/AgentsView';
 import { CheckinsView } from './components/CheckinsView';
 import { initials } from './components/format';
@@ -73,6 +73,8 @@ export default function App() {
 
   const [tab, setTab] = useState<NavTab>('tree');
   const [statusFilter, setStatusFilter] = useState<string>('active');
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [treeError, setTreeError] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [createTarget, setCreateTarget] = useState<CreateDialogTarget | null>(null);
 
@@ -89,51 +91,131 @@ export default function App() {
   const [syncingAgents, setSyncingAgents] = useState(false);
   const [flushing, setFlushing] = useState(false);
 
-  const loadData = useCallback(async (treeStatus: string) => {
-    try {
-      const [dash, treeRes, stRes, logRes, pendRes] = await Promise.all([
-        api.dashboard(),
-        api.tree(treeStatus),
-        api.settings(),
-        api.dispatchLogs(),
-        api.pendingNotifications(),
-      ]);
+  const statusFilterRef = useRef(statusFilter);
+  statusFilterRef.current = statusFilter;
+  const treeErrorRef = useRef(treeError);
+  treeErrorRef.current = treeError;
+  const treeAbortRef = useRef<AbortController | null>(null);
+  const treeRequestSeqRef = useRef(0);
+
+  const loadData = useCallback(async (treeStatus: string, parentSignal?: AbortSignal) => {
+    if (parentSignal?.aborted) return;
+
+    treeAbortRef.current?.abort();
+    const treeController = new AbortController();
+    treeAbortRef.current = treeController;
+    const seq = ++treeRequestSeqRef.current;
+
+    const onParentAbort = () => treeController.abort();
+    parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+
+    const metaPromise = Promise.all([
+      api.dashboard(parentSignal),
+      api.settings(parentSignal),
+      api.dispatchLogs(parentSignal),
+      api.pendingNotifications(parentSignal),
+    ]).then(([dash, stRes, logRes, pendRes]) => {
+      if (parentSignal?.aborted) return;
       setDashboard(dash);
-      setTree(treeRes.tree ?? []);
       setAgents(dash.agents ?? []);
       setSettings(stRes);
       setLogs(logRes.logs ?? []);
       setPending(pendRes);
+    });
+
+    const treePromise = api
+      .tree(treeStatus, treeController.signal)
+      .then((treeRes) => {
+        if (treeController.signal.aborted || treeRequestSeqRef.current !== seq) return;
+        setTree(treeRes.tree ?? []);
+        setTreeError(false);
+        setTreeLoading(false);
+      })
+      .catch((err) => {
+        if (isAbortError(err) || treeController.signal.aborted || treeRequestSeqRef.current !== seq) {
+          return;
+        }
+        throw err;
+      });
+
+    try {
+      await Promise.all([metaPromise, treePromise]);
     } catch (err) {
+      if (isAbortError(err) || parentSignal?.aborted) return;
       if (err instanceof Error && err.message === 'UNAUTHORIZED') {
         setPrincipal(null);
       } else {
         toast.error(err instanceof Error ? err.message : 'Failed to load OKR data');
       }
+      if (!treeController.signal.aborted && treeRequestSeqRef.current === seq) {
+        setTreeLoading(false);
+      }
+    } finally {
+      parentSignal?.removeEventListener('abort', onParentAbort);
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
+  const handleStatusFilterChange = useCallback((nextStatus: string) => {
+    if (nextStatus === statusFilterRef.current && !treeErrorRef.current) {
+      return;
+    }
+
+    // Cancel any previous in-flight tree request before switching tabs.
+    treeAbortRef.current?.abort();
+    const controller = new AbortController();
+    treeAbortRef.current = controller;
+    const seq = ++treeRequestSeqRef.current;
+
+    statusFilterRef.current = nextStatus;
+    setStatusFilter(nextStatus);
+    setTreeError(false);
+    setTreeLoading(true);
+
     api
-      .me()
+      .tree(nextStatus, controller.signal)
+      .then((treeRes) => {
+        if (controller.signal.aborted || treeRequestSeqRef.current !== seq) return;
+        setTree(treeRes.tree ?? []);
+        setTreeError(false);
+        setTreeLoading(false);
+      })
+      .catch((err) => {
+        if (isAbortError(err) || controller.signal.aborted || treeRequestSeqRef.current !== seq) {
+          return;
+        }
+        if (err instanceof Error && err.message === 'UNAUTHORIZED') {
+          setPrincipal(null);
+        } else {
+          setTree([]);
+          setTreeError(true);
+          toast.error(err instanceof Error ? err.message : 'Failed to load OKRs');
+        }
+        setTreeLoading(false);
+      });
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api
+      .me(controller.signal)
       .then((res) => {
-        if (!active) return;
+        if (controller.signal.aborted) return;
         setPrincipal(res.principal);
         setCanEdit(res.can_edit);
-        return loadData(statusFilter);
+        return loadData(statusFilterRef.current, controller.signal);
       })
-      .catch(() => {
-        if (!active) return;
+      .catch((err) => {
+        if (isAbortError(err) || controller.signal.aborted) return;
         setPrincipal(null);
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      active = false;
+      controller.abort();
+      treeAbortRef.current?.abort();
     };
-  }, [loadData, statusFilter]);
+  }, [loadData]);
 
   // Poll pending debounce countdown while notifications are queued
   useEffect(() => {
@@ -158,7 +240,7 @@ export default function App() {
       const res = await api.syncAgents();
       setAgents(res.agents ?? []);
       toast.success(`Synced ${res.synced_count} agents from Raft`);
-      await loadData(statusFilter);
+      await loadData(statusFilterRef.current);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Sync failed');
     } finally {
@@ -171,7 +253,7 @@ export default function App() {
     try {
       const res = await api.flushNotifications();
       toast.success(`Sent updates to ${res.flushed_agents} agent(s)`);
-      await loadData(statusFilter);
+      await loadData(statusFilterRef.current);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Flush failed');
     } finally {
@@ -180,6 +262,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    treeAbortRef.current?.abort();
     await api.logout();
     setPrincipal(null);
   };
@@ -356,7 +439,7 @@ export default function App() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => void loadData(statusFilter)}
+                  onClick={() => void loadData(statusFilterRef.current)}
                 >
                   <RefreshCw className="size-3.5" />
                   Refresh
@@ -400,15 +483,16 @@ export default function App() {
           {tab === 'tree' && (
             <OkrTreeView
               tree={tree}
+              loading={treeLoading}
               statusFilter={statusFilter}
-              onStatusFilterChange={(s) => setStatusFilter(s)}
+              onStatusFilterChange={handleStatusFilterChange}
               agents={agents}
               canEdit={canEdit}
               selectedNodeId={selectedNodeId}
               onSelectNodeId={setSelectedNodeId}
               createTarget={createTarget}
               onOpenCreate={setCreateTarget}
-              onChanged={() => void loadData(statusFilter)}
+              onChanged={() => void loadData(statusFilterRef.current)}
             />
           )}
 
@@ -425,7 +509,7 @@ export default function App() {
               agents={agents}
               canEdit={canEdit}
               globalDailyDriveEnabled={settings?.daily_drive_enabled ?? false}
-              onChanged={() => void loadData(statusFilter)}
+              onChanged={() => void loadData(statusFilterRef.current)}
             />
           )}
 
@@ -434,7 +518,7 @@ export default function App() {
               settings={settings}
               logs={logs}
               canEdit={canEdit}
-              onSaved={() => void loadData(statusFilter)}
+              onSaved={() => void loadData(statusFilterRef.current)}
             />
           )}
         </div>

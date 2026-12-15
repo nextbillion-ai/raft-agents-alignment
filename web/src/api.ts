@@ -20,6 +20,13 @@ const BASE = (
 
 export const APP_NAME = window.__APP_CONFIG__?.appName || 'Agent Alignment';
 
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
     credentials: 'include',
@@ -44,11 +51,12 @@ export const api = {
   loginUrl: () => `${BASE}/auth/login`,
   exportUrl: () => `${BASE}/api/backup/export`,
 
-  me: () => request<{ principal: Principal; can_edit: boolean }>('/api/me'),
+  me: (signal?: AbortSignal) => request<{ principal: Principal; can_edit: boolean }>('/api/me', { signal }),
   logout: () => request<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
 
-  dashboard: () => request<DashboardResponse>('/api/dashboard'),
-  tree: (status = 'active') => request<{ tree: OKRNode[] }>(`/api/tree?status=${encodeURIComponent(status)}`),
+  dashboard: (signal?: AbortSignal) => request<DashboardResponse>('/api/dashboard', { signal }),
+  tree: (status = 'active', signal?: AbortSignal) =>
+    request<{ tree: OKRNode[] }>(`/api/tree?status=${encodeURIComponent(status)}`, { signal }),
 
   createNode: (payload: Record<string, unknown>) =>
     request<OKRNode>('/api/nodes', { method: 'POST', body: JSON.stringify(payload) }),
@@ -84,11 +92,12 @@ export const api = {
   nudgeAgent: (id: string) =>
     request<{ status: string }>(`/api/agents/${encodeURIComponent(id)}/nudge`, { method: 'POST' }),
 
-  settings: () => request<AppSettings>('/api/settings'),
+  settings: (signal?: AbortSignal) => request<AppSettings>('/api/settings', { signal }),
   updateSettings: (payload: AppSettings) =>
     request<AppSettings>('/api/settings', { method: 'PATCH', body: JSON.stringify(payload) }),
-  dispatchLogs: () => request<{ logs: DispatchLog[] }>('/api/dispatch-logs'),
-  pendingNotifications: () => request<PendingNotifications>('/api/pending-notifications'),
+  dispatchLogs: (signal?: AbortSignal) => request<{ logs: DispatchLog[] }>('/api/dispatch-logs', { signal }),
+  pendingNotifications: (signal?: AbortSignal) =>
+    request<PendingNotifications>('/api/pending-notifications', { signal }),
   flushNotifications: () =>
     request<{ flushed_agents: number }>('/api/pending-notifications/flush', { method: 'POST' }),
 };

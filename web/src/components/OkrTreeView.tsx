@@ -18,6 +18,7 @@ import {
   EmptyStateTitle,
   Input,
   PanelScrollViewport,
+  Spinner,
   helperText,
   toast,
 } from '@botiverse/raft-ui';
@@ -39,6 +40,7 @@ import { NodeInspector, type InspectorTab } from './NodeInspector';
 
 interface OkrTreeViewProps {
   tree: OKRNode[];
+  loading?: boolean;
   statusFilter: string;
   onStatusFilterChange: (s: string) => void;
   agents: AgentSummary[];
@@ -105,6 +107,7 @@ function filterTreeByQuery(nodes: OKRNode[], q: string): OKRNode[] {
 
 export function OkrTreeView({
   tree,
+  loading = false,
   statusFilter,
   onStatusFilterChange,
   agents,
@@ -517,6 +520,7 @@ export function OkrTreeView({
                 type="button"
                 size="xs"
                 variant={statusFilter === s ? 'default' : 'ghost'}
+                aria-pressed={statusFilter === s}
                 onClick={() => onStatusFilterChange(s)}
               >
                 {s === 'all' ? 'All' : s.charAt(0).toUpperCase() + s.slice(1)}
@@ -534,7 +538,16 @@ export function OkrTreeView({
         </div>
 
         <PanelScrollViewport className="min-h-0 flex-1">
-          {filteredTree.length === 0 ? (
+          {loading ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex h-full min-h-48 items-center justify-center gap-2.5 text-sm text-foreground-muted"
+            >
+              <Spinner size="sm" />
+              <span>Loading OKRs…</span>
+            </div>
+          ) : filteredTree.length === 0 ? (
             <div className="p-8">
               <EmptyState>
                 <EmptyStateContent>
