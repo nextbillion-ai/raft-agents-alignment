@@ -9,7 +9,6 @@ import {
   BannerDescription,
   BannerTitle,
   Button,
-  Checkbox,
   EmptyState,
   EmptyStateContent,
   EmptyStateDescription,
@@ -28,7 +27,6 @@ import {
   PanelMeta,
   PanelScrollViewport,
   PanelTitle,
-  ScrollArea,
   Separator,
   Tabs,
   TabsLabel,
@@ -58,6 +56,7 @@ import type {
   OKRNode,
 } from '../types';
 import { formatExactTime, formatRelativeTime, initials } from './format';
+import { AgentPicker } from './AgentPicker';
 import { MarkdownView } from './MarkdownView';
 import type { CreateDialogTarget } from './NodeDialogs';
 
@@ -157,7 +156,9 @@ export function NodeInspector({
   const [assigneeIds, setAssigneeIds] = useState<string[]>(
     (node.assignments ?? []).map((a) => a.agent_id),
   );
-  const [agentQuery, setAgentQuery] = useState('');
+  const [prioritizeAssigneeIds, setPrioritizeAssigneeIds] = useState<string[]>(() =>
+    (node.assignments ?? []).map((a) => a.agent_id),
+  );
   const [localSaving, setLocalSaving] = useState(false);
   const saving = externalSaving || localSaving;
   const [copyingKRs, setCopyingKRs] = useState(false);
@@ -198,7 +199,7 @@ export function NodeInspector({
       setEffectiveUntil(nextEffectiveUntil);
       setDriveInterval(nextDriveInterval);
       setAssigneeIds(nextAssigneeIds);
-      setAgentQuery('');
+      setPrioritizeAssigneeIds(nextAssigneeIds);
       return;
     }
 
@@ -327,16 +328,6 @@ export function NodeInspector({
       (n) => n.parent_id === parentNode.id && n.node_type === 'kr' && n.status === 'active',
     );
   }, [allNodesFlat, parentNode]);
-
-  const filteredAgents = useMemo(() => {
-    const q = agentQuery.trim().toLowerCase();
-    return agents.filter((a) => {
-      if (!q) return true;
-      return (
-        a.display_name.toLowerCase().includes(q) || a.agent_name.toLowerCase().includes(q)
-      );
-    });
-  }, [agents, agentQuery]);
 
   const toggleAgent = (id: string) => {
     if (!canEdit || saving) return;
@@ -679,56 +670,20 @@ export function NodeInspector({
                       { why: 'audience', about: 'agent alignment' },
                     )}
                   </FieldDescription>
-                  {canEdit && (
-                    <Input
-                      value={agentQuery}
-                      onChange={(e) => setAgentQuery(e.target.value)}
-                      placeholder="Filter agents..."
-                      className="mt-1"
-                    />
-                  )}
-                  <ScrollArea
-                    className="mt-2 max-h-52 rounded-md border border-line-hairline bg-layer-card"
-                    contentClassName="divide-y divide-line-hairline"
-                  >
-                    {filteredAgents.length === 0 ? (
-                      <div className="px-3 py-4 text-center font-mono text-xs text-foreground">
-                        No agents found.
-                      </div>
-                    ) : (
-                      filteredAgents.map((ag) => {
-                        const checked = assigneeIds.includes(ag.agent_id);
-                        const isEmphasis =
-                          node.node_type === 'kr' && parentOwnerIds.has(ag.agent_id);
-                        return (
-                          <label
-                            key={ag.agent_id}
-                            className="flex cursor-pointer items-center gap-2.5 px-3 py-2 hover:bg-fill-cell-hover"
-                          >
-                            <Checkbox
-                              disabled={!canEdit || saving}
-                              checked={checked}
-                              onCheckedChange={() => toggleAgent(ag.agent_id)}
-                            />
-                            <Avatar type="agent" size="xs">
-                              {ag.avatar_url && (
-                                <AvatarImage src={ag.avatar_url} alt={ag.display_name} />
-                              )}
-                              <AvatarFallback>{initials(ag.display_name)}</AvatarFallback>
-                            </Avatar>
-                            <div className="min-w-0 flex-1 truncate text-sm text-foreground">
-                              {ag.display_name}
-                            </div>
-                            {isEmphasis && (
-                              <Badge appearance="soft" variant="you">
-                                ★ FOCUS
-                              </Badge>
-                            )}
-                          </label>
-                        );
-                      })
-                    )}
-                  </ScrollArea>
+                  <AgentPicker
+                    key={node.id}
+                    agents={agents}
+                    extraAgents={node.assignments}
+                    selectedIds={assigneeIds}
+                    prioritizeIds={prioritizeAssigneeIds}
+                    onToggle={toggleAgent}
+                    focusOwnerIds={parentOwnerIds}
+                    showFocusBadge={node.node_type === 'kr'}
+                    disabled={!canEdit || saving}
+                    showSearch={canEdit}
+                    emptyText="No agents found."
+                    maxHeightClassName="max-h-52"
+                  />
                 </Field>
 
                 {canEdit && (

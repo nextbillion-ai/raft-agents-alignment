@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -10,12 +10,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  Avatar,
-  AvatarFallback,
-  AvatarImage,
-  Badge,
   Button,
-  Checkbox,
   Dialog,
   DialogBody,
   DialogClose,
@@ -28,14 +23,13 @@ import {
   FieldDescription,
   FieldLabel,
   Input,
-  ScrollArea,
   Textarea,
   helperText,
   toast,
 } from '@botiverse/raft-ui';
 import { api } from '../api';
 import type { AgentSummary, NodeType, OKRNode } from '../types';
-import { initials } from './format';
+import { AgentPicker } from './AgentPicker';
 
 export interface CreateDialogTarget {
   mode: 'create' | 'insert-parent';
@@ -55,7 +49,6 @@ export function NodeCreateDialog({ target, agents, onClose, onSuccess }: NodeCre
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [assigneeIds, setAssigneeIds] = useState<string[]>([]);
-  const [agentQuery, setAgentQuery] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -63,21 +56,20 @@ export function NodeCreateDialog({ target, agents, onClose, onSuccess }: NodeCre
       setTitle('');
       setDescription('');
       setAssigneeIds([]);
-      setAgentQuery('');
     }
   }, [target]);
+
+  const parentOwnerIds = useMemo(
+    () => new Set((target?.parentNode?.assignments ?? []).map((a) => a.agent_id)),
+    [target?.parentNode?.assignments],
+  );
 
   if (!target) return null;
 
   const isInsertParent = target.mode === 'insert-parent';
-  const parentOwnerIds = new Set((target.parentNode?.assignments ?? []).map((a) => a.agent_id));
-  const filteredAgents = agents.filter((a) => {
-    const q = agentQuery.trim().toLowerCase();
-    if (!q) return true;
-    return a.display_name.toLowerCase().includes(q) || a.agent_name.toLowerCase().includes(q);
-  });
 
   const toggleAgent = (id: string) => {
+    if (submitting) return;
     setAssigneeIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
@@ -184,50 +176,16 @@ export function NodeCreateDialog({ target, agents, onClose, onSuccess }: NodeCre
                     { why: 'consequence', about: 'agent alignment' },
                   )}
                 </FieldDescription>
-                <Input
-                  value={agentQuery}
-                  onChange={(e) => setAgentQuery(e.target.value)}
-                  placeholder="Filter agents..."
-                  className="mt-1"
+                <AgentPicker
+                  key={`${target.mode}:${target.nodeType}:${target.parentNode?.id ?? 'root'}`}
+                  agents={agents}
+                  selectedIds={assigneeIds}
+                  onToggle={toggleAgent}
+                  focusOwnerIds={parentOwnerIds}
+                  showFocusBadge={target.nodeType === 'kr'}
+                  disabled={submitting}
+                  maxHeightClassName="max-h-44"
                 />
-                <ScrollArea
-                  className="mt-2 max-h-44 rounded-md border border-line-hairline bg-layer-card"
-                  contentClassName="divide-y divide-line-hairline"
-                >
-                  {filteredAgents.length === 0 ? (
-                    <div className="px-3 py-4 text-center font-mono text-xs text-foreground">
-                      No matching agents. Sync agents first in the Agents tab.
-                    </div>
-                  ) : (
-                    filteredAgents.map((ag) => {
-                      const checked = assigneeIds.includes(ag.agent_id);
-                      const isEmphasis = target.nodeType === 'kr' && parentOwnerIds.has(ag.agent_id);
-                      return (
-                        <label
-                          key={ag.agent_id}
-                          className="flex cursor-pointer items-center gap-2.5 px-3 py-2 hover:bg-fill-cell-hover"
-                        >
-                          <Checkbox
-                            checked={checked}
-                            onCheckedChange={() => toggleAgent(ag.agent_id)}
-                          />
-                          <Avatar type="agent" size="xs">
-                            {ag.avatar_url && <AvatarImage src={ag.avatar_url} alt={ag.display_name} />}
-                            <AvatarFallback>{initials(ag.display_name)}</AvatarFallback>
-                          </Avatar>
-                          <div className="min-w-0 flex-1 truncate text-sm text-foreground">
-                            {ag.display_name}
-                          </div>
-                          {isEmphasis && (
-                            <Badge appearance="soft" variant="you">
-                              ★ FOCUS
-                            </Badge>
-                          )}
-                        </label>
-                      );
-                    })
-                  )}
-                </ScrollArea>
               </Field>
             )}
           </DialogBody>
