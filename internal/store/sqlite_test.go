@@ -284,3 +284,68 @@ func TestSQLiteStoreLatestCheckinsPerAgent(t *testing.T) {
 		t.Fatalf("GetNode hydration mismatch: count=%d latest=%d", node.CheckinCount, len(node.LatestCheckins))
 	}
 }
+
+func TestGetAgentOKRsLatestKRCheckinsNo200Cap(t *testing.T) {
+	ctx := context.Background()
+	st, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	if err := st.UpsertAgents(ctx, []model.AgentCache{
+		{AgentID: "ag-1", AgentName: "Engineer", DisplayName: "Engineer"},
+	}); err != nil {
+		t.Fatalf("UpsertAgents: %v", err)
+	}
+	admin := model.Principal{UserID: "u-1", Name: "owner", PrincipalType: "human", ServerRole: "owner"}
+	obj, _, err := st.CreateNode(ctx, CreateNodeInput{
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Improve reliability",
+		AssigneeIDs: []string{"ag-1"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode obj: %v", err)
+	}
+	kr1, _, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &obj.ID,
+		NodeType: model.NodeTypeKR,
+		Title:    "KR1 older check-in",
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode kr1: %v", err)
+	}
+	kr2, _, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &obj.ID,
+		NodeType: model.NodeTypeKR,
+		Title:    "KR2 noisy check-ins",
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode kr2: %v", err)
+	}
+
+	if _, err := st.CreateCheckin(ctx, kr1.ID, "ag-1", "kr1 baseline"); err != nil {
+		t.Fatalf("CreateCheckin kr1: %v", err)
+	}
+	// Insert >200 check-ins on kr2 so any LIMIT 200 query would drop kr1's latest check-in.
+	for i := 0; i < 205; i++ {
+		if _, err := st.CreateCheckin(ctx, kr2.ID, "ag-1", "kr2 update"); err != nil {
+			t.Fatalf("CreateCheckin kr2 #%d: %v", i, err)
+		}
+	}
+
+	objs, _, err := st.GetAgentOKRs(ctx, "ag-1", false)
+	if err != nil || len(objs) != 1 || len(objs[0].ActiveKRs) != 2 {
+		t.Fatalf("GetAgentOKRs: err=%v objs=%+v", err, objs)
+	}
+	byKR := map[string]*model.CheckinView{}
+	for _, kr := range objs[0].ActiveKRs {
+		byKR[kr.ID] = kr.LatestCheckin
+	}
+	if byKR[kr1.ID] == nil || byKR[kr1.ID].Content != "kr1 baseline" {
+		t.Fatalf("expected kr1 latest check-in to survive >200 check-ins on kr2, got %+v", byKR[kr1.ID])
+	}
+	if byKR[kr2.ID] == nil || byKR[kr2.ID].Content != "kr2 update" {
+		t.Fatalf("expected kr2 latest check-in, got %+v", byKR[kr2.ID])
+	}
+}

@@ -76,7 +76,7 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 				"parameters": map[string]any{
 					"node_id": map[string]any{
 						"type":        "string",
-						"description": "Objective or KR ID (obj_... / kr_...). For an assigned Objective, checking in on the Objective ID covers its KRs; you may also check in directly on an emphasized or standalone KR.",
+						"description": "Objective or KR ID (obj_... / kr_...). Submit KR-specific information on that KR ID, including KRs under your assigned Objectives. Use the Objective ID for overall or cross-KR updates.",
 						"required":    true,
 					},
 					"content": map[string]any{
@@ -185,8 +185,8 @@ func (s *Server) handleAgentSubmitCheckin(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Identify other active aligned Objectives / standalone KRs not checked in within the last 12 hours
-	objs, krs, _ := s.store.GetAgentOKRs(r.Context(), agent.UserID, false)
+	// Suggest other active KRs or Objectives without KRs that lack a recent check-in.
+	objs, krs, alignmentErr := s.store.GetAgentOKRs(r.Context(), agent.UserID, false)
 	cutoff := time.Now().UTC().Add(-12 * time.Hour)
 	var remaining []string
 	checkRemaining := func(id, title string, latest *model.CheckinView) {
@@ -201,17 +201,22 @@ func (s *Server) handleAgentSubmitCheckin(w http.ResponseWriter, r *http.Request
 		remaining = append(remaining, fmt.Sprintf("%s (%s)", title, id))
 	}
 	for _, o := range objs {
-		checkRemaining(o.Node.ID, o.Node.Title, o.LatestCheckin)
+		if len(o.ActiveKRs) == 0 {
+			checkRemaining(o.Node.ID, o.Node.Title, o.LatestCheckin)
+		}
+		for _, kr := range o.ActiveKRs {
+			checkRemaining(kr.ID, kr.Title, kr.LatestCheckin)
+		}
 	}
 	for _, k := range krs {
 		checkRemaining(k.Node.ID, k.Node.Title, k.LatestCheckin)
 	}
 
 	text := fmt.Sprintf("Check-in recorded (%s) for %q (%s).", ci.ID, ci.NodeTitle, ci.NodeID)
-	if len(remaining) > 0 {
-		text += fmt.Sprintf("\nRemaining aligned OKRs without a recent check-in: %s", strings.Join(remaining, "; "))
-	} else {
-		text += "\nAll your aligned OKRs have recent check-ins."
+	if alignmentErr != nil {
+		text += "\nCould not load other aligned OKRs. Use get-my-okrs to review them."
+	} else if len(remaining) > 0 {
+		text += fmt.Sprintf("\nOther aligned reporting nodes without a recent check-in: %s. Submit only where you have new information.", strings.Join(remaining, "; "))
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{

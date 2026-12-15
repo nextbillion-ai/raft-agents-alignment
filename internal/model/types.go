@@ -188,12 +188,13 @@ type AncestorRef struct {
 }
 
 type AgentKRBrief struct {
-	ID          string   `json:"id"`
-	Title       string   `json:"title"`
-	Description string   `json:"description,omitempty"`
-	Priority    Priority `json:"priority"`
-	Status      NodeStatus `json:"status"`
-	Emphasized  bool     `json:"emphasized"` // true when agent is assigned BOTH the Objective and this KR
+	ID            string       `json:"id"`
+	Title         string       `json:"title"`
+	Description   string       `json:"description,omitempty"`
+	Priority      Priority     `json:"priority"`
+	Status        NodeStatus   `json:"status"`
+	Emphasized    bool         `json:"emphasized"` // true when agent is assigned BOTH the Objective and this KR
+	LatestCheckin *CheckinView `json:"latest_checkin,omitempty"`
 }
 
 type AgentObjectiveItem struct {

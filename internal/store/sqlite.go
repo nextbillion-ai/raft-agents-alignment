@@ -1555,20 +1555,46 @@ WHERE 1=1`
 	return list, nil
 }
 
-func (s *SQLiteStore) latestCheckinByAgentAndNode(ctx context.Context, agentID string) (map[string]*model.CheckinView, error) {
-	list, err := s.ListCheckins(ctx, CheckinFilter{AgentID: agentID, Limit: 200})
+func (s *SQLiteStore) latestCheckinByAgentAndNode(ctx context.Context, agentID string, byID map[string]*model.OKRNode) (map[string]*model.CheckinView, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, node_id, agent_id, content, created_at,
+       node_title, node_type, node_priority,
+       agent_name, display_name, avatar_url
+FROM (
+	SELECT c.id, c.node_id, c.agent_id, c.content, c.created_at,
+	       n.title AS node_title, n.node_type, n.priority AS node_priority,
+	       COALESCE(a.agent_name, c.agent_id) AS agent_name,
+	       COALESCE(a.display_name, c.agent_id) AS display_name,
+	       a.avatar_url,
+	       ROW_NUMBER() OVER (PARTITION BY c.node_id ORDER BY c.created_at DESC, c.rowid DESC) AS rn
+	FROM checkins c
+	JOIN okr_nodes n ON n.id = c.node_id
+	LEFT JOIN agent_cache a ON a.agent_id = c.agent_id
+	WHERE c.agent_id = ?
+)
+WHERE rn = 1`, agentID)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
+
 	res := map[string]*model.CheckinView{}
-	for i := range list {
-		c := list[i]
-		if _, exists := res[c.NodeID]; !exists {
-			cc := c
-			res[c.NodeID] = &cc
+	for rows.Next() {
+		var v model.CheckinView
+		if err := rows.Scan(
+			&v.ID, &v.NodeID, &v.AgentID, &v.Content, &v.CreatedAt,
+			&v.NodeTitle, &v.NodeType, &v.NodePriority,
+			&v.AgentName, &v.DisplayName, &v.AvatarURL,
+		); err != nil {
+			return nil, err
 		}
+		if byID != nil {
+			v.AncestorPath = buildAncestorTitles(byID, v.NodeID)
+		}
+		cc := v
+		res[v.NodeID] = &cc
 	}
-	return res, nil
+	return res, rows.Err()
 }
 
 // --- Agent MyOKRs Assembly (v2: Own tree + ancestor chain to root + emphasis, NO unassigned siblings) ---
@@ -1616,7 +1642,10 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 		}
 	}
 
-	myLatestMap, _ := s.latestCheckinByAgentAndNode(ctx, agentID)
+	myLatestMap, err := s.latestCheckinByAgentAndNode(ctx, agentID, byID)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	// 1. Aligned Objectives (with all active KRs under them; KRs also assigned to agent marked Emphasized)
 	for _, n := range assignedObjNodes {
@@ -1630,12 +1659,13 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 				continue
 			}
 			activeKRs = append(activeKRs, model.AgentKRBrief{
-				ID:          child.ID,
-				Title:       child.Title,
-				Description: child.Description,
-				Priority:    child.Priority,
-				Status:      child.Status,
-				Emphasized:  assignedKRIDs[child.ID],
+				ID:            child.ID,
+				Title:         child.Title,
+				Description:   child.Description,
+				Priority:      child.Priority,
+				Status:        child.Status,
+				Emphasized:    assignedKRIDs[child.ID],
+				LatestCheckin: myLatestMap[child.ID],
 			})
 		}
 		// Sort emphasized KRs first, preserving priority/order

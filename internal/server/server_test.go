@@ -175,6 +175,44 @@ func TestEndToEndV2ServerRBACAndAgentWorkflow(t *testing.T) {
 		t.Fatalf("submit checkin status=%d body=%s", rCI.Code, rCI.Body.String())
 	}
 
+	kr := myResp.AlignedObjectives[0].ActiveKRs[0]
+	if body := rCI.Body.String(); !strings.Contains(body, kr.ID) {
+		t.Fatalf("Objective check-in should leave the child KR available for a separate update: %s", body)
+	}
+
+	rKR := doReq(http.MethodPost, "/okr/api/agent/checkins", geoAgentHdr, map[string]any{
+		"node_id": kr.ID,
+		"content": "单测覆盖率 72%。",
+	})
+	var krResponse struct {
+		Checkin   model.CheckinView `json:"checkin"`
+		Remaining []string          `json:"remaining_node_list"`
+	}
+	if rKR.Code != http.StatusCreated || json.Unmarshal(rKR.Body.Bytes(), &krResponse) != nil {
+		t.Fatalf("KR check-in failed: status=%d body=%s", rKR.Code, rKR.Body.String())
+	}
+	if krResponse.Checkin.NodeID != kr.ID || len(krResponse.Remaining) != 0 {
+		t.Fatalf("KR update should be filed on the KR with no follow-up on its parent: %s", rKR.Body.String())
+	}
+
+	rNCCFirstKR := doReq(http.MethodPost, "/okr/api/nodes", adminHdr, map[string]any{
+		"parent_id": oNCC.ID,
+		"node_type": "kr",
+		"title":     "降低回归率",
+		"priority":  "p1",
+	})
+	var nccKR model.OKRNode
+	if rNCCFirstKR.Code != http.StatusCreated || json.Unmarshal(rNCCFirstKR.Body.Bytes(), &nccKR) != nil {
+		t.Fatalf("create NCC KR: status=%d body=%s", rNCCFirstKR.Code, rNCCFirstKR.Body.String())
+	}
+	rNCCCheckin := doReq(http.MethodPost, "/okr/api/agent/checkins", nccAgentHdr, map[string]any{
+		"node_id": nccKR.ID,
+		"content": "已记录基线。",
+	})
+	if rNCCCheckin.Code != http.StatusCreated || strings.Contains(rNCCCheckin.Body.String(), oNCC.ID) {
+		t.Fatalf("a KR check-in should not prompt for an Objective with no prior check-in: %s", rNCCCheckin.Body.String())
+	}
+
 	// 7. Human can read node events & dashboard
 	rEv := doReq(http.MethodGet, "/okr/api/nodes/"+oEng.ID+"/events", memberHdr, nil)
 	if rEv.Code != http.StatusOK || !strings.Contains(rEv.Body.String(), "parent_changed") {
@@ -186,10 +224,9 @@ func TestEndToEndV2ServerRBACAndAgentWorkflow(t *testing.T) {
 	}
 	var dash model.DashboardResponse
 	_ = json.Unmarshal(rDash.Body.Bytes(), &dash)
-	if dash.Counts.CheckinsLast24h != 1 || dash.Counts.AssignedAgents != 2 {
+	if dash.Counts.CheckinsLast24h != 3 || dash.Counts.AssignedAgents != 2 {
 		t.Fatalf("unexpected dashboard counts: %+v", dash.Counts)
 	}
-	_ = nccAgentHdr
 }
 
 func TestGzipAndAssetCacheHeaders(t *testing.T) {
