@@ -44,7 +44,7 @@ import {
 import type { TimelineItemVariant } from '@botiverse/raft-ui';
 import { ArrowUpRight, Clock, Copy, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../api';
-import { sameIDSet } from '../treeState';
+import { rebaseIDSet, sameIDSet } from '../treeState';
 import type {
   AgentSummary,
   CheckinView,
@@ -214,7 +214,7 @@ export function NodeInspector({
     setDriveInterval((curr) =>
       normalizeDriveInterval(curr) === prevDriveInterval ? nextDriveInterval : curr,
     );
-    setAssigneeIds((curr) => (sameIDSet(curr, prevAssigneeIds) ? nextAssigneeIds : curr));
+    setAssigneeIds((curr) => rebaseIDSet(curr, prevAssigneeIds, nextAssigneeIds));
   }, [node]);
 
   useEffect(() => {
@@ -447,9 +447,9 @@ export function NodeInspector({
             : curr,
         );
         setAssigneeIds((curr) =>
-          sameIDSet(curr, submittedAssigneeIds) || sameIDSet(curr, prevAssigneeIds)
+          sameIDSet(curr, submittedAssigneeIds)
             ? nextAssigneeIds
-            : curr,
+            : rebaseIDSet(curr, prevAssigneeIds, nextAssigneeIds),
         );
       }
       toast.success('Changes saved');

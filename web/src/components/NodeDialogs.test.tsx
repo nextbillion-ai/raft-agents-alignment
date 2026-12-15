@@ -204,4 +204,65 @@ describe('NodeDialogs', () => {
     });
     expect(onSuccess).toHaveBeenCalledTimes(1);
   });
+
+  it('AssignAgentsDialog rebases local edits onto assignments refreshed while the dialog is open', async () => {
+    const user = userEvent.setup();
+    const alpha = makeAgent({ agent_id: 'ag-alpha', agent_name: 'alpha', display_name: 'Alpha Agent' });
+    const geo = makeAgent({ agent_id: 'ag-geo', agent_name: 'geo-engineer', display_name: 'Geo Engineer' });
+    const ncc = makeAgent({ agent_id: 'ag-ncc', agent_name: 'ncc-engineer', display_name: 'NCC Engineer' });
+    const initialKR = makeNode({
+      id: 'kr-1',
+      parent_id: 'obj-1',
+      node_type: 'kr',
+      title: 'Fast CI',
+      assignments: [makeAssignment('kr-1', alpha)],
+    });
+    const refreshedKR = makeNode({
+      ...initialKR,
+      assignments: [makeAssignment('kr-1', alpha), makeAssignment('kr-1', geo)],
+    });
+
+    const onUpdateNode = vi.fn().mockResolvedValue(
+      makeNode({
+        ...refreshedKR,
+        assignments: [makeAssignment('kr-1', geo), makeAssignment('kr-1', ncc)],
+      }),
+    );
+    const onClose = vi.fn();
+
+    const { rerender } = renderWithProviders(
+      <AssignAgentsDialog
+        target={{ openId: 1, node: initialKR, parentOwnerIds: new Set() }}
+        agents={[alpha, geo, ncc]}
+        onUpdateNode={onUpdateNode}
+        onClose={onClose}
+        onSuccess={vi.fn()}
+      />,
+    );
+
+    // Editor removes Alpha and adds NCC
+    await user.click(screen.getByText('Alpha Agent'));
+    await user.click(screen.getByText('NCC Engineer'));
+    expect(screen.getByText('Aligned Agents (1 selected)')).toBeInTheDocument();
+
+    // While dialog is open, a tree refresh brings in a teammate's addition of Geo
+    rerender(
+      <AssignAgentsDialog
+        target={{ openId: 1, node: refreshedKR, parentOwnerIds: new Set() }}
+        agents={[alpha, geo, ncc]}
+        onUpdateNode={onUpdateNode}
+        onClose={onClose}
+        onSuccess={vi.fn()}
+      />,
+    );
+
+    // Rebased selection must include Geo (refreshed) + NCC (added) and keep Alpha removed
+    expect(screen.getByText('Aligned Agents (2 selected)')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Save Assignments' }));
+    await waitFor(() => {
+      expect(onUpdateNode).toHaveBeenCalledWith('kr-1', { assignee_ids: ['ag-geo', 'ag-ncc'] });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

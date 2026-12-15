@@ -29,7 +29,7 @@ import {
   toast,
 } from '@botiverse/raft-ui';
 import { api } from '../api';
-import { sameIDSet } from '../treeState';
+import { rebaseIDSet, sameIDSet } from '../treeState';
 import type { AgentSummary, NodeType, OKRNode } from '../types';
 import { AgentPicker } from './AgentPicker';
 
@@ -255,6 +255,7 @@ export function DeleteNodeAlert({ node, onClose, onDeleted }: DeleteNodeAlertPro
 }
 
 export interface AssignDialogTarget {
+  openId?: number;
   node: OKRNode;
   parentOwnerIds: ReadonlySet<string>;
   triggerEl?: HTMLElement | null;
@@ -292,6 +293,12 @@ export function AssignAgentsDialog({
   const [prevTarget, setPrevTarget] = useState<AssignDialogTarget | null>(target);
   const [activeTarget, setActiveTarget] = useState<AssignDialogTarget | null>(target);
   const [openSeq, setOpenSeq] = useState(0);
+  const [prevServerIds, setPrevServerIds] = useState<string[]>(() =>
+    target ? dedupeAssignmentIds(target.node) : [],
+  );
+  const [prioritizeIds, setPrioritizeIds] = useState<string[]>(() =>
+    target ? dedupeAssignmentIds(target.node) : [],
+  );
   const [assigneeIds, setAssigneeIds] = useState<string[]>(() =>
     target ? dedupeAssignmentIds(target.node) : [],
   );
@@ -317,18 +324,29 @@ export function AssignAgentsDialog({
   if (target !== prevTarget) {
     setPrevTarget(target);
     if (target) {
+      const nextServerIds = dedupeAssignmentIds(target.node);
+      const isNewSession =
+        !prevTarget ||
+        target.node.id !== prevTarget.node.id ||
+        (target.openId !== undefined && target.openId !== prevTarget.openId);
       setActiveTarget(target);
-      setOpenSeq((s) => s + 1);
-      setAssigneeIds(dedupeAssignmentIds(target.node));
+      setPrevServerIds(nextServerIds);
+      if (isNewSession) {
+        setOpenSeq((s) => s + 1);
+        setPrioritizeIds(nextServerIds);
+        setAssigneeIds(nextServerIds);
+      } else {
+        setAssigneeIds(rebaseIDSet(assigneeIds, prevServerIds, nextServerIds));
+      }
     }
   }
 
   const displayTarget = target ?? activeTarget;
-  const initialIds = useMemo(
+  const serverIds = useMemo(
     () => (displayTarget ? dedupeAssignmentIds(displayTarget.node) : []),
     [displayTarget],
   );
-  const isDirty = useMemo(() => !sameIDSet(assigneeIds, initialIds), [assigneeIds, initialIds]);
+  const isDirty = useMemo(() => !sameIDSet(assigneeIds, serverIds), [assigneeIds, serverIds]);
   const submitting = localSubmitting || saving;
 
   const toggleAgent = (id: string) => {
@@ -413,7 +431,7 @@ export function AssignAgentsDialog({
                   agents={agents}
                   extraAgents={node.assignments}
                   selectedIds={assigneeIds}
-                  prioritizeIds={initialIds}
+                  prioritizeIds={prioritizeIds}
                   onToggle={toggleAgent}
                   focusOwnerIds={displayTarget.parentOwnerIds}
                   showFocusBadge={isKR}

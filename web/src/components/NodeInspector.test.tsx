@@ -386,4 +386,72 @@ describe('NodeInspector', () => {
     expect(afterLabels[0]).toContain('Alpha Agent');
     expect(afterLabels[1]).toContain('Zebra Agent');
   });
+
+  it('rebases unsaved Details assignee edits onto assignments saved concurrently on the same node', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
+    vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });
+
+    const alpha = makeAgent({ agent_id: 'ag-alpha', agent_name: 'alpha', display_name: 'Alpha Agent' });
+    const geo = makeAgent({ agent_id: 'ag-geo', agent_name: 'geo-engineer', display_name: 'Geo Engineer' });
+    const ncc = makeAgent({ agent_id: 'ag-ncc', agent_name: 'ncc-engineer', display_name: 'NCC Engineer' });
+    const initialNode = makeNode({
+      id: 'kr-1',
+      parent_id: 'obj-1',
+      node_type: 'kr',
+      title: 'Concurrent KR',
+      assignments: [makeAssignment('kr-1', alpha)],
+    });
+    const afterQuickAssign = makeNode({
+      ...initialNode,
+      assignments: [makeAssignment('kr-1', alpha), makeAssignment('kr-1', ncc)],
+    });
+    const onUpdateNode = vi.fn().mockResolvedValue(
+      makeNode({
+        ...afterQuickAssign,
+        assignments: [makeAssignment('kr-1', ncc), makeAssignment('kr-1', geo)],
+      }),
+    );
+
+    const { rerender } = renderWithProviders(
+      <NodeInspector
+        node={initialNode}
+        allNodesFlat={[initialNode]}
+        agents={[alpha, geo, ncc]}
+        canEdit
+        activeTab="details"
+        onUpdateNode={onUpdateNode}
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+        onOpenCreate={vi.fn()}
+        onRequestDelete={vi.fn()}
+      />,
+    );
+
+    // Editor removes Alpha and adds Geo in Details (unsaved)
+    await user.click(screen.getByText('Alpha Agent'));
+    await user.click(screen.getByText('Geo Engineer'));
+
+    // Quick Assign on the same node adds NCC and updates node prop
+    rerender(
+      <NodeInspector
+        node={afterQuickAssign}
+        allNodesFlat={[afterQuickAssign]}
+        agents={[alpha, geo, ncc]}
+        canEdit
+        activeTab="details"
+        onUpdateNode={onUpdateNode}
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+        onOpenCreate={vi.fn()}
+        onRequestDelete={vi.fn()}
+      />,
+    );
+
+    // Saving Details must keep NCC from quick assign + Geo from draft, while keeping Alpha removed
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => {
+      expect(onUpdateNode).toHaveBeenCalledWith('kr-1', { assignee_ids: ['ag-ncc', 'ag-geo'] });
+    });
+  });
 });

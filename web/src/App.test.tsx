@@ -415,4 +415,185 @@ describe('App status filter switching', () => {
     });
     expect(screen.getByDisplayValue('CICD Reliability Draft')).toBeInTheDocument();
   });
+
+  it('preserves same-node quick assignment when saving an unsaved Details assignee draft', async () => {
+    const user = userEvent.setup();
+    const geo = makeAgent({ agent_id: 'ag-geo', agent_name: 'geo-engineer', display_name: 'Geo Engineer' });
+    const ncc = makeAgent({ agent_id: 'ag-ncc', agent_name: 'ncc-engineer', display_name: 'NCC Engineer' });
+    const kr = makeNode({
+      id: 'kr-1',
+      parent_id: 'obj-1',
+      node_type: 'kr',
+      title: 'Zero flaky CI',
+      assignments: [],
+      parent_owner_ids: [],
+    });
+    const obj = makeNode({
+      id: 'obj-1',
+      title: 'CICD Reliability',
+      assignments: [],
+      children: [kr],
+    });
+
+    vi.spyOn(api, 'me').mockResolvedValue({ principal: makePrincipal(), can_edit: true });
+    vi.spyOn(api, 'dashboard').mockResolvedValue(makeDashboard({ tree: [obj], agents: [geo, ncc] }));
+    vi.spyOn(api, 'settings').mockResolvedValue(makeSettings());
+    vi.spyOn(api, 'dispatchLogs').mockResolvedValue({ logs: [] });
+    vi.spyOn(api, 'pendingNotifications').mockResolvedValue({
+      pending_agents: 0,
+      pending_changes: 0,
+      seconds_remaining: 0,
+    });
+    vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
+    vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });
+
+    let currentKR = kr;
+    vi.spyOn(api, 'tree').mockImplementation(() =>
+      Promise.resolve({ tree: [makeNode({ ...obj, children: [currentKR] })] }),
+    );
+
+    const krWithNcc = makeNode({ ...kr, assignments: [makeAssignment('kr-1', ncc)] });
+    const krWithNccAndGeo = makeNode({
+      ...kr,
+      assignments: [makeAssignment('kr-1', ncc), makeAssignment('kr-1', geo)],
+    });
+
+    const updateSpy = vi.spyOn(api, 'updateNode').mockImplementation(async (_id, payload) => {
+      const ids = (payload.assignee_ids as string[]) ?? [];
+      currentKR = ids.length === 1 ? krWithNcc : krWithNccAndGeo;
+      return currentKR;
+    });
+
+    renderWithProviders(<App />);
+    expect(await screen.findByText('Zero flaky CI')).toBeInTheDocument();
+
+    // 1. Open KR Details inspector and check Geo (unsaved draft)
+    await user.click(screen.getByText('Zero flaky CI'));
+    await screen.findByDisplayValue('Zero flaky CI');
+    await user.click(screen.getByText('Geo Engineer'));
+
+    // 2. Use Quick Assign Agents on the SAME KR row to add NCC and save
+    await user.click(screen.getByRole('button', { name: 'Assign Agents' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Assign Agents' });
+    await user.click(within(dialog).getByText('NCC Engineer'));
+    await user.click(within(dialog).getByRole('button', { name: 'Save Assignments' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenNthCalledWith(1, 'kr-1', { assignee_ids: ['ag-ncc'] });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Assign Agents' })).not.toBeInTheDocument();
+    });
+
+    // 3. Click Save changes in Details -> must preserve NCC from quick assign AND Geo from draft
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenNthCalledWith(2, 'kr-1', { assignee_ids: ['ag-ncc', 'ag-geo'] });
+    });
+  });
+
+  it('reconciles teammate assignments arriving from an in-flight tree refresh while Assign Agents is open', async () => {
+    const user = userEvent.setup();
+    const geo = makeAgent({ agent_id: 'ag-geo', agent_name: 'geo-engineer', display_name: 'Geo Engineer' });
+    const ncc = makeAgent({ agent_id: 'ag-ncc', agent_name: 'ncc-engineer', display_name: 'NCC Engineer' });
+    const kr = makeNode({
+      id: 'kr-1',
+      parent_id: 'obj-1',
+      node_type: 'kr',
+      title: 'Fast builds',
+      assignments: [],
+      parent_owner_ids: [],
+    });
+    const obj = makeNode({
+      id: 'obj-1',
+      title: 'CICD Reliability',
+      assignments: [],
+      children: [kr],
+    });
+
+    vi.spyOn(api, 'me').mockResolvedValue({ principal: makePrincipal(), can_edit: true });
+    vi.spyOn(api, 'dashboard').mockResolvedValue(makeDashboard({ tree: [obj], agents: [geo, ncc] }));
+    vi.spyOn(api, 'settings').mockResolvedValue(makeSettings());
+    vi.spyOn(api, 'dispatchLogs').mockResolvedValue({ logs: [] });
+    vi.spyOn(api, 'pendingNotifications').mockResolvedValue({
+      pending_agents: 0,
+      pending_changes: 0,
+      seconds_remaining: 0,
+    });
+    vi.spyOn(api, 'nodeCheckins').mockResolvedValue({ checkins: [] });
+    vi.spyOn(api, 'nodeEvents').mockResolvedValue({ events: [], dispatches: [], pending: [] });
+
+    let treeCalls = 0;
+    const inflightRefresh = createDeferred<{ tree: OKRNode[] }>();
+    vi.spyOn(api, 'tree').mockImplementation(() => {
+      treeCalls++;
+      if (treeCalls === 1) return Promise.resolve({ tree: [obj] });
+      if (treeCalls === 2) return inflightRefresh.promise;
+      return Promise.resolve({
+        tree: [
+          makeNode({
+            ...obj,
+            title: 'CICD Reliability v2',
+            children: [
+              makeNode({
+                ...kr,
+                assignments: [makeAssignment('kr-1', geo), makeAssignment('kr-1', ncc)],
+              }),
+            ],
+          }),
+        ],
+      });
+    });
+
+    const updatedObj = makeNode({ ...obj, title: 'CICD Reliability v2', children: undefined });
+    const krWithBoth = makeNode({
+      ...kr,
+      assignments: [makeAssignment('kr-1', geo), makeAssignment('kr-1', ncc)],
+    });
+    const updateSpy = vi
+      .spyOn(api, 'updateNode')
+      .mockResolvedValueOnce(updatedObj)
+      .mockResolvedValueOnce(krWithBoth);
+
+    renderWithProviders(<App />);
+    expect(await screen.findByText('CICD Reliability')).toBeInTheDocument();
+
+    // Save Objective title to start an in-flight GET /api/tree refresh (treeCalls === 2)
+    await user.click(screen.getByText('CICD Reliability'));
+    const titleInput = await screen.findByDisplayValue('CICD Reliability');
+    await user.clear(titleInput);
+    await user.type(titleInput, 'CICD Reliability v2');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // While that GET /api/tree refresh is still in-flight, open Assign Agents on the KR and check NCC
+    await user.click(screen.getByRole('button', { name: 'Assign Agents' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Assign Agents' });
+    await user.click(within(dialog).getByText('NCC Engineer'));
+    expect(within(dialog).getByText('Aligned Agents (1 selected)')).toBeInTheDocument();
+
+    // In-flight refresh resolves bringing in a teammate's assignment of Geo on kr-1
+    await act(async () => {
+      inflightRefresh.resolve({
+        tree: [
+          makeNode({
+            ...obj,
+            title: 'CICD Reliability v2',
+            children: [makeNode({ ...kr, assignments: [makeAssignment('kr-1', geo)] })],
+          }),
+        ],
+      });
+      await Promise.resolve();
+    });
+
+    // Dialog must now show both Geo (from refresh) and NCC (local selection)
+    expect(within(dialog).getByText('Aligned Agents (2 selected)')).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Save Assignments' }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenNthCalledWith(2, 'kr-1', { assignee_ids: ['ag-geo', 'ag-ncc'] });
+    });
+  });
 });

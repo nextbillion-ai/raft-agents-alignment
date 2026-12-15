@@ -78,6 +78,35 @@ function flattenTree(nodes: OKRNode[]): OKRNode[] {
   return out;
 }
 
+function findLiveAssignContext(
+  nodes: OKRNode[],
+  nodeId: string,
+  depth = 0,
+  parentOwnerIds: Set<string> = new Set(),
+): { node: OKRNode; parentOwnerIds: Set<string> } | null {
+  for (const n of nodes) {
+    const effectiveParentOwnerIds =
+      depth > 0 ? parentOwnerIds : new Set(n.parent_owner_ids ?? []);
+    if (n.id === nodeId) {
+      return { node: n, parentOwnerIds: effectiveParentOwnerIds };
+    }
+    if (n.children && n.children.length > 0) {
+      const ownOwnerIds = new Set((n.assignments ?? []).map((a) => a.agent_id));
+      const found = findLiveAssignContext(n.children, nodeId, depth + 1, ownOwnerIds);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+interface AssignDialogState {
+  openId: number;
+  nodeId: string;
+  fallbackNode: OKRNode;
+  fallbackParentOwnerIds: ReadonlySet<string>;
+  triggerEl: HTMLElement | null;
+}
+
 function getNodeLatestCheckins(node: OKRNode): CheckinView[] {
   if (node.latest_checkins && node.latest_checkins.length > 0) {
     return node.latest_checkins;
@@ -139,9 +168,36 @@ export function OkrTreeView({
   const [expandedCheckins, setExpandedCheckins] = useState<Record<string, boolean>>({});
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('checkins');
   const [deleteTarget, setDeleteTarget] = useState<OKRNode | null>(null);
-  const [assignTarget, setAssignTarget] = useState<AssignDialogTarget | null>(null);
+  const [assignState, setAssignState] = useState<AssignDialogState | null>(null);
+  const assignOpenIdRef = useRef(0);
   const plusTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const moreTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+  const openAssignDialog = (
+    node: OKRNode,
+    parentOwnerIds: ReadonlySet<string>,
+    triggerEl: HTMLElement | null,
+  ) => {
+    assignOpenIdRef.current += 1;
+    setAssignState({
+      openId: assignOpenIdRef.current,
+      nodeId: node.id,
+      fallbackNode: node,
+      fallbackParentOwnerIds: parentOwnerIds,
+      triggerEl,
+    });
+  };
+
+  const assignTarget = useMemo<AssignDialogTarget | null>(() => {
+    if (!assignState) return null;
+    const live = findLiveAssignContext(tree, assignState.nodeId);
+    return {
+      openId: assignState.openId,
+      node: live?.node ?? assignState.fallbackNode,
+      parentOwnerIds: live?.parentOwnerIds ?? assignState.fallbackParentOwnerIds,
+      triggerEl: assignState.triggerEl,
+    };
+  }, [assignState, tree]);
 
   const flatNodes = useMemo(() => flattenTree(tree), [tree]);
   const agentAvatarById = useMemo(() => {
@@ -376,11 +432,11 @@ export function OkrTreeView({
                     <DropdownMenuItem
                       disabled={isNodeSaving}
                       onClick={() =>
-                        setAssignTarget({
+                        openAssignDialog(
                           node,
-                          parentOwnerIds: effectiveParentOwnerIds,
-                          triggerEl: plusTriggerRefs.current.get(node.id) ?? null,
-                        })
+                          effectiveParentOwnerIds,
+                          plusTriggerRefs.current.get(node.id) ?? null,
+                        )
                       }
                     >
                       <span className="flex min-w-7 shrink-0 items-center justify-center">
@@ -399,11 +455,7 @@ export function OkrTreeView({
                   title="Assign Agents"
                   disabled={isNodeSaving}
                   onClick={(e) =>
-                    setAssignTarget({
-                      node,
-                      parentOwnerIds: effectiveParentOwnerIds,
-                      triggerEl: e.currentTarget,
-                    })
+                    openAssignDialog(node, effectiveParentOwnerIds, e.currentTarget)
                   }
                 >
                   <Plus className="size-3.5" />
@@ -430,11 +482,11 @@ export function OkrTreeView({
                   <DropdownMenuItem
                     disabled={isNodeSaving}
                     onClick={() =>
-                      setAssignTarget({
+                      openAssignDialog(
                         node,
-                        parentOwnerIds: effectiveParentOwnerIds,
-                        triggerEl: moreTriggerRefs.current.get(node.id) ?? null,
-                      })
+                        effectiveParentOwnerIds,
+                        moreTriggerRefs.current.get(node.id) ?? null,
+                      )
                     }
                   >
                     <UserPlus className="size-3.5" />
@@ -750,7 +802,7 @@ export function OkrTreeView({
         agents={agents}
         saving={assignTarget ? pendingSaveNodeIds?.has(assignTarget.node.id) : false}
         onUpdateNode={onUpdateNode}
-        onClose={() => setAssignTarget(null)}
+        onClose={() => setAssignState(null)}
         onSuccess={onChanged}
       />
 
