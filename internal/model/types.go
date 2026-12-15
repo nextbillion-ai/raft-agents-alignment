@@ -193,17 +193,32 @@ type AgentKRBrief struct {
 	Description   string       `json:"description,omitempty"`
 	Priority      Priority     `json:"priority"`
 	Status        NodeStatus   `json:"status"`
-	Emphasized    bool         `json:"emphasized"` // true when agent is assigned BOTH the Objective and this KR
+	Emphasized    bool         `json:"emphasized"` // true when agent is directly assigned to this KR inside an aligned Objective subtree
+	Assignees     []string     `json:"assignees,omitempty"`
 	LatestCheckin *CheckinView `json:"latest_checkin,omitempty"`
 }
 
+type AgentSubObjective struct {
+	ID            string              `json:"id"`
+	Title         string              `json:"title"`
+	Description   string              `json:"description,omitempty"`
+	Priority      Priority            `json:"priority"`
+	Status        NodeStatus          `json:"status"`
+	AssignedToMe  bool                `json:"assigned_to_me,omitempty"`
+	Assignees     []string            `json:"assignees,omitempty"`
+	ActiveKRs     []AgentKRBrief      `json:"active_krs,omitempty"`
+	SubObjectives []AgentSubObjective `json:"sub_objectives,omitempty"`
+	LatestCheckin *CheckinView        `json:"latest_checkin,omitempty"`
+}
+
 type AgentObjectiveItem struct {
-	Node           OKRNode        `json:"node"`
-	AssignedByName string         `json:"assigned_by_name,omitempty"`
-	Ancestors      []AncestorRef  `json:"ancestors"`
-	ActiveKRs      []AgentKRBrief `json:"active_krs"`
-	RecentEvents   []NodeEvent    `json:"recent_events,omitempty"`
-	LatestCheckin  *CheckinView   `json:"latest_checkin,omitempty"`
+	Node           OKRNode             `json:"node"`
+	AssignedByName string              `json:"assigned_by_name,omitempty"`
+	Ancestors      []AncestorRef       `json:"ancestors"`
+	ActiveKRs      []AgentKRBrief      `json:"active_krs"`
+	SubObjectives  []AgentSubObjective `json:"sub_objectives,omitempty"`
+	RecentEvents   []NodeEvent         `json:"recent_events,omitempty"`
+	LatestCheckin  *CheckinView        `json:"latest_checkin,omitempty"`
 }
 
 type AgentKRItem struct {

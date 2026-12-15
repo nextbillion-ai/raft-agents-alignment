@@ -414,6 +414,59 @@ func collectSubtreeAssignees(byID map[string]*model.OKRNode, childrenByParent ma
 	return out
 }
 
+// collectAncestorObjectiveAssignees returns agent IDs assigned to active ancestor Objectives
+// walking up from startNodeID to root (including startNodeID itself when includeSelf is true).
+func collectAncestorObjectiveAssignees(byID map[string]*model.OKRNode, startNodeID string, includeSelf bool) map[string]bool {
+	out := map[string]bool{}
+	cur, ok := byID[startNodeID]
+	if !ok || cur == nil {
+		return out
+	}
+	if !includeSelf {
+		if cur.ParentID == nil {
+			return out
+		}
+		cur = byID[*cur.ParentID]
+	}
+	visited := map[string]bool{}
+	for cur != nil {
+		if visited[cur.ID] {
+			break
+		}
+		visited[cur.ID] = true
+		if cur.NodeType == model.NodeTypeObjective && cur.Status == model.StatusActive {
+			for _, a := range cur.Assignments {
+				out[a.AgentID] = true
+			}
+		}
+		if cur.ParentID == nil {
+			break
+		}
+		cur = byID[*cur.ParentID]
+	}
+	return out
+}
+
+func assignmentHandleNames(assignments []model.AssignmentView) []string {
+	if len(assignments) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(assignments))
+	seen := map[string]bool{}
+	for _, a := range assignments {
+		name := strings.TrimSpace(a.AgentName)
+		if name == "" {
+			name = strings.TrimSpace(a.AgentID)
+		}
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
 func formatParentPath(byID map[string]*model.OKRNode, parentID *string) string {
 	if parentID == nil || *parentID == "" {
 		return "top-level"
@@ -516,6 +569,7 @@ INSERT INTO okr_nodes (
 		}
 	}
 
+	var initialAssigneeLabels []string
 	seen := map[string]bool{}
 	for _, aid := range in.AssigneeIDs {
 		aid = strings.TrimSpace(aid)
@@ -531,6 +585,7 @@ INSERT INTO okr_nodes (
 			return nil, nil, err
 		}
 		aName := orDefault(agentNames[aid], aid)
+		initialAssigneeLabels = append(initialAssigneeLabels, "@"+aName)
 		if err := insertNodeEventTx(ctx, tx, id, model.EventAssignmentAdded,
 			fmt.Sprintf("Assigned to @%s", aName),
 			map[string]any{"agent_id": aid, "agent_name": aName}, actor,
@@ -548,17 +603,47 @@ INSERT INTO okr_nodes (
 		}
 	}
 
-	// If a KR is added under an Objective, notify agents aligned to that Objective and any descendant Objectives (shared ancestor KR)
-	if in.NodeType == model.NodeTypeKR && parentNode != nil {
-		affectedByKR := collectSubtreeAssignees(byID, childrenByParent, parentNode.ID)
-		for aid := range affectedByKR {
-			if seen[aid] {
-				continue // already notified with emphasis/assignment message
+	assigneeSuffix := ""
+	if len(initialAssigneeLabels) > 0 {
+		assigneeSuffix = fmt.Sprintf(" (assigned to %s)", strings.Join(initialAssigneeLabels, ", "))
+	}
+
+	// Notify subtree/ancestor observers when a KR or Sub-Objective is added under an Objective.
+	if parentNode != nil {
+		notified := map[string]bool{}
+		for aid := range seen {
+			notified[aid] = true
+		}
+
+		if in.NodeType == model.NodeTypeKR {
+			affectedByKR := collectSubtreeAssignees(byID, childrenByParent, parentNode.ID)
+			for aid := range affectedByKR {
+				if notified[aid] {
+					continue // already notified with emphasis/assignment message
+				}
+				notified[aid] = true
+				if parentOwnerSet[aid] {
+					addDelta(notifications, aid, withActor(fmt.Sprintf("Under your Objective %q (%s), KR added: %q (%s)%s", parentNode.Title, parentNode.ID, in.Title, id, assigneeSuffix), actor))
+				} else {
+					addDelta(notifications, aid, withActor(fmt.Sprintf("Shared ancestor KR added under %q: %q (%s)%s", parentNode.Title, in.Title, id, assigneeSuffix), actor))
+				}
 			}
-			if parentOwnerSet[aid] {
-				addDelta(notifications, aid, withActor(fmt.Sprintf("Under your Objective %q (%s), KR added: %q (%s)", parentNode.Title, parentNode.ID, in.Title, id), actor))
-			} else {
-				addDelta(notifications, aid, withActor(fmt.Sprintf("Shared ancestor KR added under %q: %q (%s)", parentNode.Title, in.Title, id), actor))
+			// Also notify active ancestor Objective owners above parentNode (full-subtree visibility).
+			for aid := range collectAncestorObjectiveAssignees(byID, parentNode.ID, false) {
+				if notified[aid] {
+					continue
+				}
+				notified[aid] = true
+				addDelta(notifications, aid, withActor(fmt.Sprintf("Under %q (%s), KR added: %q (%s)%s", parentNode.Title, parentNode.ID, in.Title, id, assigneeSuffix), actor))
+			}
+		} else if in.NodeType == model.NodeTypeObjective {
+			// Notify active parent and ancestor Objective owners when a new Sub-Objective is created in their subtree.
+			for aid := range collectAncestorObjectiveAssignees(byID, parentNode.ID, true) {
+				if notified[aid] {
+					continue
+				}
+				notified[aid] = true
+				addDelta(notifications, aid, withActor(fmt.Sprintf("Under %q (%s), sub-Objective added: %q (%s)%s", parentNode.Title, parentNode.ID, in.Title, id, assigneeSuffix), actor))
 			}
 		}
 	}
@@ -728,6 +813,7 @@ WHERE id = ?`,
 	// - direct assignees (both old & new)
 	// - if Objective: assignees on descendant nodes
 	// - if KR: assignees on parent Objective and its descendants
+	// - assignees on all active ancestor Objectives above this node (old and new parent chains)
 	structuralObservers := map[string]bool{}
 	for aid := range oldAssignees {
 		structuralObservers[aid] = true
@@ -746,6 +832,16 @@ WHERE id = ?`,
 			for aid := range collectSubtreeAssignees(byID, childrenByParent, *next.ParentID) {
 				structuralObservers[aid] = true
 			}
+		}
+	}
+	if oldParentID != nil {
+		for aid := range collectAncestorObjectiveAssignees(byID, *oldParentID, true) {
+			structuralObservers[aid] = true
+		}
+	}
+	if next.ParentID != nil {
+		for aid := range collectAncestorObjectiveAssignees(byID, *next.ParentID, true) {
+			structuralObservers[aid] = true
 		}
 	}
 
@@ -848,6 +944,13 @@ WHERE id = ?`,
 			}
 		}
 
+		ancestorObservers := map[string]bool{}
+		if next.ParentID != nil {
+			for aid := range collectAncestorObjectiveAssignees(byID, *next.ParentID, true) {
+				ancestorObservers[aid] = true
+			}
+		}
+
 		for aid := range newAssignees {
 			if !oldAssignees[aid] {
 				aName := orDefault(agentNames[aid], aid)
@@ -864,6 +967,12 @@ WHERE id = ?`,
 					return nil, nil, err
 				}
 				addDelta(notifications, aid, withActor(delta, actor))
+				for ancAgentID := range ancestorObservers {
+					if ancAgentID == aid {
+						continue
+					}
+					addDelta(notifications, ancAgentID, withActor(fmt.Sprintf("%s %q (%s) assigned to @%s", label, next.Title, id, aName), actor))
+				}
 			}
 		}
 		for aid := range oldAssignees {
@@ -877,6 +986,12 @@ WHERE id = ?`,
 					return nil, nil, err
 				}
 				addDelta(notifications, aid, withActor(fmt.Sprintf("Unassigned from %s %q (%s)", label, next.Title, id), actor))
+				for ancAgentID := range ancestorObservers {
+					if ancAgentID == aid {
+						continue
+					}
+					addDelta(notifications, ancAgentID, withActor(fmt.Sprintf("%s %q (%s) unassigned @%s", label, next.Title, id, aName), actor))
+				}
 			}
 		}
 	}
@@ -984,8 +1099,23 @@ INSERT INTO okr_nodes (
 	}
 
 	notifications = map[string][]string{}
+	notified := map[string]bool{}
 	for aid := range collectSubtreeAssignees(byID, childrenByParent, targetID) {
+		notified[aid] = true
 		addDelta(notifications, aid, withActor(fmt.Sprintf("Objective %q (%s) parent changed: %q -> %q", target.Title, target.ID, oldParentPath, newParentPath), actor))
+	}
+	if oldParentID != nil {
+		parentTitle := *oldParentID
+		if p, ok := byID[*oldParentID]; ok {
+			parentTitle = p.Title
+		}
+		for aid := range collectAncestorObjectiveAssignees(byID, *oldParentID, true) {
+			if notified[aid] {
+				continue
+			}
+			notified[aid] = true
+			addDelta(notifications, aid, withActor(fmt.Sprintf("Under %q (%s), intermediate Objective %q (%s) inserted above %q (%s)", parentTitle, *oldParentID, title, newParentID, target.Title, target.ID), actor))
+		}
 	}
 
 	newParent, err = s.GetNode(ctx, newParentID)
@@ -1094,13 +1224,35 @@ func (s *SQLiteStore) DeleteNode(ctx context.Context, id string, actor model.Pri
 	}
 
 	notifications := map[string][]string{}
+	notified := map[string]bool{}
 	label := nodeTypeLabel(target.NodeType)
 	for _, a := range target.Assignments {
+		if notified[a.AgentID] {
+			continue
+		}
+		notified[a.AgentID] = true
 		addDelta(notifications, a.AgentID, withActor(fmt.Sprintf("Removed %s %q (%s)", label, target.Title, target.ID), actor))
 	}
-	if target.NodeType == model.NodeTypeKR && target.ParentID != nil {
-		for aid := range collectSubtreeAssignees(byID, childrenByParent, *target.ParentID) {
-			addDelta(notifications, aid, withActor(fmt.Sprintf("Removed KR %q (%s)", target.Title, target.ID), actor))
+	if target.ParentID != nil {
+		parentTitle := *target.ParentID
+		if p, ok := byID[*target.ParentID]; ok {
+			parentTitle = p.Title
+		}
+		if target.NodeType == model.NodeTypeKR {
+			for aid := range collectSubtreeAssignees(byID, childrenByParent, *target.ParentID) {
+				if notified[aid] {
+					continue
+				}
+				notified[aid] = true
+				addDelta(notifications, aid, withActor(fmt.Sprintf("Removed KR %q (%s) under %q (%s)", target.Title, target.ID, parentTitle, *target.ParentID), actor))
+			}
+		}
+		for aid := range collectAncestorObjectiveAssignees(byID, *target.ParentID, true) {
+			if notified[aid] {
+				continue
+			}
+			notified[aid] = true
+			addDelta(notifications, aid, withActor(fmt.Sprintf("Under %q (%s), removed %s %q (%s)", parentTitle, *target.ParentID, label, target.Title, target.ID), actor))
 		}
 	}
 	return notifications, nil
@@ -1439,7 +1591,9 @@ GROUP BY agent_id`)
 
 // --- Check-ins (v2: clean free-form Markdown text) ---
 
-func (s *SQLiteStore) IsAgentAssignedOrParentOwner(ctx context.Context, nodeID, agentID string) (bool, error) {
+// IsAgentAssignedOrAncestorOwner returns true when agentID is directly assigned to nodeID
+// or is assigned to any ancestor Objective above nodeID (full subtree ownership).
+func (s *SQLiteStore) IsAgentAssignedOrAncestorOwner(ctx context.Context, nodeID, agentID string) (bool, error) {
 	byID, _, err := s.buildTreeMaps(ctx)
 	if err != nil {
 		return false, err
@@ -1454,15 +1608,22 @@ func (s *SQLiteStore) IsAgentAssignedOrParentOwner(ctx context.Context, nodeID, 
 			return true, nil
 		}
 	}
-	// If this is a KR, also allow if agent is assigned to its direct parent Objective
-	if cur.NodeType == model.NodeTypeKR && cur.ParentID != nil {
-		if p, ok := byID[*cur.ParentID]; ok {
+	// Walk ancestor Objectives up to root: owning an Objective covers its entire subtree
+	visited := map[string]bool{cur.ID: true}
+	for cur.ParentID != nil {
+		p, ok := byID[*cur.ParentID]
+		if !ok || visited[p.ID] {
+			break
+		}
+		visited[p.ID] = true
+		if p.NodeType == model.NodeTypeObjective {
 			for _, a := range p.Assignments {
 				if a.AgentID == agentID {
 					return true, nil
 				}
 			}
 		}
+		cur = p
 	}
 	return false, nil
 }
@@ -1557,22 +1718,22 @@ WHERE 1=1`
 
 func (s *SQLiteStore) latestCheckinByAgentAndNode(ctx context.Context, agentID string, byID map[string]*model.OKRNode) (map[string]*model.CheckinView, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, node_id, agent_id, content, created_at,
-       node_title, node_type, node_priority,
-       agent_name, display_name, avatar_url
-FROM (
-	SELECT c.id, c.node_id, c.agent_id, c.content, c.created_at,
-	       n.title AS node_title, n.node_type, n.priority AS node_priority,
-	       COALESCE(a.agent_name, c.agent_id) AS agent_name,
-	       COALESCE(a.display_name, c.agent_id) AS display_name,
-	       a.avatar_url,
-	       ROW_NUMBER() OVER (PARTITION BY c.node_id ORDER BY c.created_at DESC, c.rowid DESC) AS rn
-	FROM checkins c
-	JOIN okr_nodes n ON n.id = c.node_id
-	LEFT JOIN agent_cache a ON a.agent_id = c.agent_id
-	WHERE c.agent_id = ?
+WITH ranked AS (
+	SELECT rowid AS rid,
+	       ROW_NUMBER() OVER (PARTITION BY node_id ORDER BY created_at DESC, rowid DESC) AS rn
+	FROM checkins
+	WHERE agent_id = ?
 )
-WHERE rn = 1`, agentID)
+SELECT c.id, c.node_id, c.agent_id, c.content, c.created_at,
+       n.title, n.node_type, n.priority,
+       COALESCE(a.agent_name, c.agent_id),
+       COALESCE(a.display_name, c.agent_id),
+       a.avatar_url
+FROM ranked r
+JOIN checkins c ON c.rowid = r.rid
+JOIN okr_nodes n ON n.id = c.node_id
+LEFT JOIN agent_cache a ON a.agent_id = c.agent_id
+WHERE r.rn = 1`, agentID)
 	if err != nil {
 		return nil, err
 	}
@@ -1597,16 +1758,25 @@ WHERE rn = 1`, agentID)
 	return res, rows.Err()
 }
 
-// --- Agent MyOKRs Assembly (v2: Own tree + ancestor chain to root + emphasis, NO unassigned siblings) ---
+// --- Agent MyOKRs Assembly (v2: Own full subtree + ancestor chain to root + emphasis, NO unassigned siblings) ---
 
 func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeArchived bool) (
 	objectives []model.AgentObjectiveItem,
 	standaloneKRs []model.AgentKRItem,
 	err error,
 ) {
-	byID, childrenByParent, err := s.buildTreeMaps(ctx)
+	// Preserve deterministic order from a single ListNodesFlat query
+	allNodes, err := s.ListNodesFlat(ctx, "all")
 	if err != nil {
 		return nil, nil, err
+	}
+	byID := make(map[string]*model.OKRNode, len(allNodes))
+	childrenByParent := map[string][]*model.OKRNode{}
+	for _, n := range allNodes {
+		byID[n.ID] = n
+		if n.ParentID != nil {
+			childrenByParent[*n.ParentID] = append(childrenByParent[*n.ParentID], n)
+		}
 	}
 
 	assignedObjIDs := map[string]bool{}
@@ -1614,11 +1784,6 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 	var assignedObjNodes []*model.OKRNode
 	var assignedKRNodes []*model.OKRNode
 
-	// Preserve deterministic order from ListNodesFlat
-	allNodes, err := s.ListNodesFlat(ctx, "all")
-	if err != nil {
-		return nil, nil, err
-	}
 	for _, n := range allNodes {
 		if !includeArchived && n.Status != model.StatusActive {
 			continue
@@ -1647,34 +1812,100 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 		return nil, nil, err
 	}
 
-	// 1. Aligned Objectives (with all active KRs under them; KRs also assigned to agent marked Emphasized)
-	for _, n := range assignedObjNodes {
-		ancestors := buildAncestorRefsWithSharedKRs(byID, childrenByParent, n.ID, includeArchived, true)
-		var activeKRs []model.AgentKRBrief
-		for _, child := range childrenByParent[n.ID] {
+	// An assigned Objective whose visible ancestor Objective is already assigned to this agent
+	// will be embedded inside that ancestor's SubObjectives (with AssignedToMe=true) instead of duplicated.
+	hasVisibleAssignedAncestor := func(nodeID string) bool {
+		cur, ok := byID[nodeID]
+		if !ok || cur == nil {
+			return false
+		}
+		visited := map[string]bool{cur.ID: true}
+		for cur.ParentID != nil {
+			p, ok := byID[*cur.ParentID]
+			if !ok || visited[p.ID] {
+				break
+			}
+			visited[p.ID] = true
+			if !includeArchived && p.Status != model.StatusActive {
+				return false
+			}
+			if p.NodeType == model.NodeTypeObjective && assignedObjIDs[p.ID] {
+				return true
+			}
+			cur = p
+		}
+		return false
+	}
+
+	coveredKRIDs := map[string]bool{}
+	buildKRsForObjective := func(objID string) []model.AgentKRBrief {
+		var krs []model.AgentKRBrief
+		for _, child := range childrenByParent[objID] {
 			if child.NodeType != model.NodeTypeKR {
 				continue
 			}
 			if !includeArchived && child.Status != model.StatusActive {
 				continue
 			}
-			activeKRs = append(activeKRs, model.AgentKRBrief{
+			coveredKRIDs[child.ID] = true
+			krs = append(krs, model.AgentKRBrief{
 				ID:            child.ID,
 				Title:         child.Title,
 				Description:   child.Description,
 				Priority:      child.Priority,
 				Status:        child.Status,
 				Emphasized:    assignedKRIDs[child.ID],
+				Assignees:     assignmentHandleNames(child.Assignments),
 				LatestCheckin: myLatestMap[child.ID],
 			})
 		}
 		// Sort emphasized KRs first, preserving priority/order
-		sort.SliceStable(activeKRs, func(i, j int) bool {
-			if activeKRs[i].Emphasized != activeKRs[j].Emphasized {
-				return activeKRs[i].Emphasized
+		sort.SliceStable(krs, func(i, j int) bool {
+			if krs[i].Emphasized != krs[j].Emphasized {
+				return krs[i].Emphasized
 			}
 			return false
 		})
+		return krs
+	}
+
+	var buildSubObjectives func(parentID string, depth int) []model.AgentSubObjective
+	buildSubObjectives = func(parentID string, depth int) []model.AgentSubObjective {
+		if depth > 20 {
+			return nil
+		}
+		var subs []model.AgentSubObjective
+		for _, child := range childrenByParent[parentID] {
+			if child.NodeType != model.NodeTypeObjective {
+				continue
+			}
+			if !includeArchived && child.Status != model.StatusActive {
+				continue
+			}
+			subs = append(subs, model.AgentSubObjective{
+				ID:            child.ID,
+				Title:         child.Title,
+				Description:   child.Description,
+				Priority:      child.Priority,
+				Status:        child.Status,
+				AssignedToMe:  assignedObjIDs[child.ID],
+				Assignees:     assignmentHandleNames(child.Assignments),
+				ActiveKRs:     buildKRsForObjective(child.ID),
+				SubObjectives: buildSubObjectives(child.ID, depth+1),
+				LatestCheckin: myLatestMap[child.ID],
+			})
+		}
+		return subs
+	}
+
+	// 1. Aligned Objectives (with full subtree: direct active KRs + all descendant Sub-Objectives and their KRs)
+	for _, n := range assignedObjNodes {
+		if hasVisibleAssignedAncestor(n.ID) {
+			continue
+		}
+		ancestors := buildAncestorRefsWithSharedKRs(byID, childrenByParent, n.ID, includeArchived, true)
+		activeKRs := buildKRsForObjective(n.ID)
+		subObjectives := buildSubObjectives(n.ID, 1)
 
 		evts, _ := s.ListNodeEvents(ctx, n.ID, 3)
 		objectives = append(objectives, model.AgentObjectiveItem{
@@ -1682,15 +1913,15 @@ func (s *SQLiteStore) GetAgentOKRs(ctx context.Context, agentID string, includeA
 			AssignedByName: s.assignedByNameForAgent(ctx, n.ID, agentID),
 			Ancestors:      ancestors,
 			ActiveKRs:      activeKRs,
+			SubObjectives:  subObjectives,
 			RecentEvents:   evts,
 			LatestCheckin:  myLatestMap[n.ID],
 		})
 	}
 
-	// 2. Standalone Assigned KRs (only those whose parent Objective is NOT assigned to this agent)
+	// 2. Standalone Assigned KRs (only those not already covered inside an Aligned Objective's subtree)
 	for _, k := range assignedKRNodes {
-		if k.ParentID != nil && assignedObjIDs[*k.ParentID] {
-			// Already merged into Aligned Objectives with Emphasized=true
+		if coveredKRIDs[k.ID] {
 			continue
 		}
 		// For standalone KRs, show ancestor chain for context ONLY (no unassigned sibling KRs)

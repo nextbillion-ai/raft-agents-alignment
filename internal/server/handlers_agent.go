@@ -53,7 +53,7 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 		"actions": []map[string]any{
 			{
 				"name":        "get-my-okrs",
-				"description": "Get your aligned Objectives (with active KRs, ★ FOCUS emphasis, and ancestor chain to root including shared ancestor KRs), standalone assigned KRs, and recent node evolution history.",
+				"description": "Get your aligned Objectives (including their full subtree of direct KRs, descendant Sub-Objectives and sub-KRs, ★ FOCUS emphasis, and ancestor chain to root with shared ancestor KRs), standalone assigned KRs, and recent node evolution history.",
 				"endpoint": map[string]any{
 					"method": "GET",
 					"path":   apiPrefix + "/api/agent/my-okrs",
@@ -88,7 +88,7 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 			},
 			{
 				"name":        "get-node-history",
-				"description": "View recent check-in history for one of your assigned Objectives or Key Results.",
+				"description": "View recent check-in history for one of your assigned Objectives, Key Results, or any descendant node within your assigned Objective's subtree.",
 				"endpoint": map[string]any{
 					"method": "GET",
 					"path":   apiPrefix + "/api/agent/nodes/{node_id}/checkins",
@@ -96,7 +96,7 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 				"parameters": map[string]any{
 					"node_id": map[string]any{
 						"type":        "string",
-						"description": "Objective or KR ID you are assigned to",
+						"description": "Objective or KR ID in your aligned OKR scope",
 						"required":    true,
 					},
 					"limit": map[string]any{
@@ -167,13 +167,13 @@ func (s *Server) handleAgentSubmitCheckin(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	allowed, err := s.store.IsAgentAssignedOrParentOwner(r.Context(), req.NodeID, agent.UserID)
+	allowed, err := s.store.IsAgentAssignedOrAncestorOwner(r.Context(), req.NodeID, agent.UserID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	if !allowed {
-		writeError(w, http.StatusForbidden, "NOT_ASSIGNED", "You are not assigned to this OKR node or its parent Objective.")
+		writeError(w, http.StatusForbidden, "NOT_ASSIGNED", "You are not assigned to this OKR node or an ancestor Objective.")
 		return
 	}
 
@@ -200,6 +200,26 @@ func (s *Server) handleAgentSubmitCheckin(w http.ResponseWriter, r *http.Request
 		}
 		remaining = append(remaining, fmt.Sprintf("%s (%s)", title, id))
 	}
+	var walkSubObjectives func(subs []model.AgentSubObjective)
+	walkSubObjectives = func(subs []model.AgentSubObjective) {
+		for _, sub := range subs {
+			if sub.AssignedToMe {
+				if len(sub.ActiveKRs) == 0 {
+					checkRemaining(sub.ID, sub.Title, sub.LatestCheckin)
+				}
+				for _, kr := range sub.ActiveKRs {
+					checkRemaining(kr.ID, kr.Title, kr.LatestCheckin)
+				}
+			} else {
+				for _, kr := range sub.ActiveKRs {
+					if kr.Emphasized {
+						checkRemaining(kr.ID, kr.Title, kr.LatestCheckin)
+					}
+				}
+			}
+			walkSubObjectives(sub.SubObjectives)
+		}
+	}
 	for _, o := range objs {
 		if len(o.ActiveKRs) == 0 {
 			checkRemaining(o.Node.ID, o.Node.Title, o.LatestCheckin)
@@ -207,6 +227,7 @@ func (s *Server) handleAgentSubmitCheckin(w http.ResponseWriter, r *http.Request
 		for _, kr := range o.ActiveKRs {
 			checkRemaining(kr.ID, kr.Title, kr.LatestCheckin)
 		}
+		walkSubObjectives(o.SubObjectives)
 	}
 	for _, k := range krs {
 		checkRemaining(k.Node.ID, k.Node.Title, k.LatestCheckin)
@@ -232,13 +253,13 @@ func (s *Server) handleAgentNodeHistory(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	nodeID := r.PathValue("node_id")
-	allowed, err := s.store.IsAgentAssignedOrParentOwner(r.Context(), nodeID, agent.UserID)
+	allowed, err := s.store.IsAgentAssignedOrAncestorOwner(r.Context(), nodeID, agent.UserID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	if !allowed {
-		writeError(w, http.StatusForbidden, "NOT_ASSIGNED", "You can only view check-in history for OKRs assigned to you.")
+		writeError(w, http.StatusForbidden, "NOT_ASSIGNED", "You can only view check-in history for OKRs in your aligned scope.")
 		return
 	}
 

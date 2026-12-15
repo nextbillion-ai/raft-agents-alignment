@@ -171,7 +171,7 @@ func TestSQLiteStoreV2AlignmentEvolutionAndIsolation(t *testing.T) {
 	}
 
 	// Verify visibility isolation: ag-geo cannot access sibling oNCC
-	if ok, _ := st.IsAgentAssignedOrParentOwner(ctx, oNCC.ID, "ag-geo"); ok {
+	if ok, _ := st.IsAgentAssignedOrAncestorOwner(ctx, oNCC.ID, "ag-geo"); ok {
 		t.Fatalf("ag-geo must NOT have access to sibling Objective oNCC")
 	}
 
@@ -347,5 +347,204 @@ func TestGetAgentOKRsLatestKRCheckinsNo200Cap(t *testing.T) {
 	}
 	if byKR[kr2.ID] == nil || byKR[kr2.ID].Content != "kr2 update" {
 		t.Fatalf("expected kr2 latest check-in, got %+v", byKR[kr2.ID])
+	}
+}
+
+func TestObjectiveSubtreeVisibilityAndBubbleUpNotifications(t *testing.T) {
+	ctx := context.Background()
+	st, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	if err := st.UpsertAgents(ctx, []model.AgentCache{
+		{AgentID: "ag-lead", AgentName: "LeadAgent", DisplayName: "Lead"},
+		{AgentID: "ag-sub", AgentName: "SubAgent", DisplayName: "Sub"},
+		{AgentID: "ag-leaf", AgentName: "LeafAgent", DisplayName: "Leaf"},
+		{AgentID: "ag-other", AgentName: "OtherAgent", DisplayName: "Other"},
+	}); err != nil {
+		t.Fatalf("UpsertAgents: %v", err)
+	}
+	admin := model.Principal{UserID: "u-1", Name: "owner", PrincipalType: "human", ServerRole: "owner"}
+
+	// Root Objective owned by ag-lead + unrelated sibling branch owned by ag-other
+	oTop, _, err := st.CreateNode(ctx, CreateNodeInput{
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Platform Reliability",
+		AssigneeIDs: []string{"ag-lead"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oTop: %v", err)
+	}
+	oOther, _, err := st.CreateNode(ctx, CreateNodeInput{
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Unrelated Initiative",
+		AssigneeIDs: []string{"ag-other"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oOther: %v", err)
+	}
+
+	// 1. Creating a Sub-Objective under oTop must notify ag-lead
+	oSub, notifs, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID:    &oTop.ID,
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Geofence Quality",
+		AssigneeIDs: []string{"ag-sub"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oSub: %v", err)
+	}
+	if len(notifs["ag-lead"]) == 0 || !strings.Contains(notifs["ag-lead"][0], "sub-Objective added") {
+		t.Fatalf("expected ag-lead notification for new sub-Objective, got %+v", notifs["ag-lead"])
+	}
+	if len(notifs["ag-other"]) != 0 {
+		t.Fatalf("unrelated agent should not be notified, got %+v", notifs["ag-other"])
+	}
+
+	// 2. Creating a 3rd-level Sub-Objective and nested KR must notify BOTH ag-sub and ag-lead
+	oLeaf, notifs, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID:    &oSub.ID,
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Polygon Engine",
+		AssigneeIDs: []string{"ag-leaf"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oLeaf: %v", err)
+	}
+	if len(notifs["ag-sub"]) == 0 || len(notifs["ag-lead"]) == 0 {
+		t.Fatalf("expected both ag-sub and ag-lead notified for oLeaf, got sub=%+v lead=%+v", notifs["ag-sub"], notifs["ag-lead"])
+	}
+
+	krLeaf, notifs, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oLeaf.ID,
+		NodeType: model.NodeTypeKR,
+		Title:    "Fuzz 1M polygons/day",
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode krLeaf: %v", err)
+	}
+	if len(notifs["ag-leaf"]) == 0 || len(notifs["ag-sub"]) == 0 || len(notifs["ag-lead"]) == 0 {
+		t.Fatalf("expected leaf/sub/lead all notified for new nested KR, got %+v", notifs)
+	}
+
+	krSub, notifs, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oSub.ID,
+		NodeType: model.NodeTypeKR,
+		Title:    "Unit test coverage >= 80%",
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode krSub: %v", err)
+	}
+	if len(notifs["ag-lead"]) == 0 || !strings.Contains(notifs["ag-lead"][0], "KR added") {
+		t.Fatalf("expected ag-lead notified for krSub, got %+v", notifs["ag-lead"])
+	}
+
+	// 3. GetAgentOKRs for ag-lead must return the full subtree under oTop (and NOT oOther)
+	objs, standalone, err := st.GetAgentOKRs(ctx, "ag-lead", false)
+	if err != nil || len(objs) != 1 || len(standalone) != 0 {
+		t.Fatalf("GetAgentOKRs ag-lead: err=%v objs=%d standalone=%d", err, len(objs), len(standalone))
+	}
+	if len(objs[0].SubObjectives) != 1 || objs[0].SubObjectives[0].ID != oSub.ID {
+		t.Fatalf("expected oSub in oTop.SubObjectives, got %+v", objs[0].SubObjectives)
+	}
+	subView := objs[0].SubObjectives[0]
+	if len(subView.ActiveKRs) != 1 || subView.ActiveKRs[0].ID != krSub.ID {
+		t.Fatalf("expected krSub in oSub.ActiveKRs, got %+v", subView.ActiveKRs)
+	}
+	if len(subView.SubObjectives) != 1 || subView.SubObjectives[0].ID != oLeaf.ID {
+		t.Fatalf("expected oLeaf in oSub.SubObjectives, got %+v", subView.SubObjectives)
+	}
+	leafView := subView.SubObjectives[0]
+	if len(leafView.ActiveKRs) != 1 || leafView.ActiveKRs[0].ID != krLeaf.ID {
+		t.Fatalf("expected krLeaf in oLeaf.ActiveKRs, got %+v", leafView.ActiveKRs)
+	}
+	if len(subView.Assignees) != 1 || subView.Assignees[0] != "SubAgent" {
+		t.Fatalf("expected SubAgent in oSub.Assignees, got %+v", subView.Assignees)
+	}
+
+	// 4. Ancestor owner permissions vs isolation
+	if ok, _ := st.IsAgentAssignedOrAncestorOwner(ctx, krLeaf.ID, "ag-lead"); !ok {
+		t.Fatalf("ag-lead should have subtree access to krLeaf")
+	}
+	if ok, _ := st.IsAgentAssignedOrAncestorOwner(ctx, oLeaf.ID, "ag-lead"); !ok {
+		t.Fatalf("ag-lead should have subtree access to oLeaf")
+	}
+	if ok, _ := st.IsAgentAssignedOrAncestorOwner(ctx, oOther.ID, "ag-lead"); ok {
+		t.Fatalf("ag-lead must NOT have access to unrelated oOther")
+	}
+	if ok, _ := st.IsAgentAssignedOrAncestorOwner(ctx, oTop.ID, "ag-sub"); ok {
+		t.Fatalf("ag-sub must NOT have access to parent oTop")
+	}
+
+	// 5. Completing krLeaf notifies ag-lead and hides krLeaf when includeArchived=false
+	completed := model.StatusCompleted
+	_, notifs, err = st.UpdateNode(ctx, krLeaf.ID, UpdateNodeInput{Status: &completed}, admin)
+	if err != nil {
+		t.Fatalf("UpdateNode complete krLeaf: %v", err)
+	}
+	if len(notifs["ag-lead"]) == 0 || !strings.Contains(notifs["ag-lead"][0], "status changed to completed") {
+		t.Fatalf("expected ag-lead notified when krLeaf completed, got %+v", notifs["ag-lead"])
+	}
+	objs, _, _ = st.GetAgentOKRs(ctx, "ag-lead", false)
+	if len(objs[0].SubObjectives[0].SubObjectives[0].ActiveKRs) != 0 {
+		t.Fatalf("completed krLeaf should be hidden when includeArchived=false")
+	}
+	objsWithArchived, _, _ := st.GetAgentOKRs(ctx, "ag-lead", true)
+	if len(objsWithArchived[0].SubObjectives[0].SubObjectives[0].ActiveKRs) != 1 {
+		t.Fatalf("completed krLeaf should be visible when includeArchived=true")
+	}
+
+	// 6. Archiving oLeaf notifies ag-lead and ag-sub
+	archived := model.StatusArchived
+	_, notifs, err = st.UpdateNode(ctx, oLeaf.ID, UpdateNodeInput{Status: &archived}, admin)
+	if err != nil {
+		t.Fatalf("UpdateNode archive oLeaf: %v", err)
+	}
+	if len(notifs["ag-lead"]) == 0 || !strings.Contains(notifs["ag-lead"][0], "status changed to archived") {
+		t.Fatalf("expected ag-lead notified when oLeaf archived, got %+v", notifs["ag-lead"])
+	}
+	if len(notifs["ag-sub"]) == 0 || !strings.Contains(notifs["ag-sub"][0], "status changed to archived") {
+		t.Fatalf("expected ag-sub notified when oLeaf archived, got %+v", notifs["ag-sub"])
+	}
+
+	// 7. Assigning ag-lead directly to oSub and krSub deduplicates them inside oTop's subtree
+	bothLeadSub := []string{"ag-sub", "ag-lead"}
+	_, notifs, err = st.UpdateNode(ctx, oSub.ID, UpdateNodeInput{AssigneeIDs: &bothLeadSub}, admin)
+	if err != nil {
+		t.Fatalf("UpdateNode assign ag-lead to oSub: %v", err)
+	}
+	if len(notifs["ag-lead"]) == 0 || !strings.Contains(notifs["ag-lead"][0], "Newly assigned") {
+		t.Fatalf("expected direct assignment delta for ag-lead, got %+v", notifs["ag-lead"])
+	}
+	onlyLead := []string{"ag-lead"}
+	_, _, err = st.UpdateNode(ctx, krSub.ID, UpdateNodeInput{AssigneeIDs: &onlyLead}, admin)
+	if err != nil {
+		t.Fatalf("UpdateNode assign ag-lead to krSub: %v", err)
+	}
+	objs, standalone, err = st.GetAgentOKRs(ctx, "ag-lead", false)
+	if err != nil || len(objs) != 1 || len(standalone) != 0 {
+		t.Fatalf("expected oSub & krSub deduplicated under oTop, got objs=%d standalone=%d", len(objs), len(standalone))
+	}
+	if !objs[0].SubObjectives[0].AssignedToMe || !objs[0].SubObjectives[0].ActiveKRs[0].Emphasized {
+		t.Fatalf("expected AssignedToMe=true on oSub and Emphasized=true on krSub: %+v", objs[0].SubObjectives[0])
+	}
+
+	// 8. Deleting a leaf sub-Objective notifies ancestor Objective owner ag-lead
+	oTemp, _, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oSub.ID,
+		NodeType: model.NodeTypeObjective,
+		Title:    "Temporary Sub-O",
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oTemp: %v", err)
+	}
+	notifs, err = st.DeleteNode(ctx, oTemp.ID, admin)
+	if err != nil {
+		t.Fatalf("DeleteNode oTemp: %v", err)
+	}
+	if len(notifs["ag-lead"]) == 0 || !strings.Contains(notifs["ag-lead"][0], "removed Objective") {
+		t.Fatalf("expected ag-lead notified when leaf sub-Objective deleted, got %+v", notifs["ag-lead"])
 	}
 }

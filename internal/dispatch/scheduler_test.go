@@ -181,6 +181,81 @@ func TestRenderMyOKRsTextV3Format(t *testing.T) {
 	}
 }
 
+func TestRenderMyOKRsTextSubtreeAndBoundedLongNotifications(t *testing.T) {
+	resp := model.MyOKRsResponse{
+		AgentID:   "ag-lead",
+		AgentName: "LeadAgent",
+		AlignedObjectives: []model.AgentObjectiveItem{
+			{
+				Node: model.OKRNode{ID: "obj_top", Title: "Platform Reliability", Priority: model.PriorityP0},
+				SubObjectives: []model.AgentSubObjective{
+					{
+						ID:        "obj_sub",
+						Title:     "Geofence Quality",
+						Assignees: []string{"GeofenceEngineer"},
+						ActiveKRs: []model.AgentKRBrief{
+							{ID: "kr_sub1", Title: "Coverage >= 80%", Assignees: []string{"GeofenceEngineer"}},
+						},
+						SubObjectives: []model.AgentSubObjective{
+							{
+								ID:           "obj_leaf",
+								Title:        "Polygon Engine",
+								AssignedToMe: true,
+								Assignees:    []string{"LeadAgent"},
+								ActiveKRs: []model.AgentKRBrief{
+									{ID: "kr_leaf1", Title: "Fuzz 1M polygons/day", Emphasized: true},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	txt := RenderMyOKRsText(resp)
+	for _, want := range []string{
+		"Subtree (Sub-Objectives & their KRs under this Objective):",
+		"Objective: Geofence Quality (`obj_sub`) [owners: @GeofenceEngineer]",
+		"KR: Coverage >= 80% (`kr_sub1`) [owners: @GeofenceEngineer]",
+		"★ ASSIGNED Objective: Polygon Engine (`obj_leaf`) [owners: @LeadAgent]",
+		"★ FOCUS KR: Fuzz 1M polygons/day (`kr_leaf1`)",
+	} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("expected %q in RenderMyOKRsText:\n%s", want, txt)
+		}
+	}
+
+	// Long batched notifications must preserve KR routing guidance within MaxEventRunes
+	var manyChanges []string
+	for i := 0; i < 20; i++ {
+		manyChanges = append(manyChanges, `Under "Platform Reliability" (obj_top), KR added: "Very long Key Result title describing a detailed operational reliability standard across all services and regions" (kr_1234567890) (by @owner)`)
+	}
+	summary := FormatChangeSummary(manyChanges, true, "nextbillion-okr")
+	if len([]rune(summary)) > MaxEventRunes {
+		t.Fatalf("summary exceeded MaxEventRunes: %d", len([]rune(summary)))
+	}
+	if !strings.Contains(summary, checkinNodeGuidance) {
+		t.Fatalf("long change notification lost checkinNodeGuidance:\n%s", summary)
+	}
+	if !strings.Contains(summary, "get-my-okrs") {
+		t.Fatalf("long change notification lost get-my-okrs instruction:\n%s", summary)
+	}
+
+	var manyObjs []model.AgentObjectiveItem
+	for i := 0; i < 30; i++ {
+		manyObjs = append(manyObjs, model.AgentObjectiveItem{
+			Node: model.OKRNode{ID: "obj_long_123456", Title: "Long Objective Title Spanning Multiple Engineering Initiatives"},
+		})
+	}
+	periodic := FormatPeriodicCheckinSummary("2026-12-15", manyObjs, nil, "nextbillion-okr")
+	if len([]rune(periodic)) > MaxEventRunes {
+		t.Fatalf("periodic summary exceeded MaxEventRunes: %d", len([]rune(periodic)))
+	}
+	if !strings.Contains(periodic, checkinNodeGuidance) {
+		t.Fatalf("long periodic notification lost checkinNodeGuidance:\n%s", periodic)
+	}
+}
+
 func TestSchedulerAutoSyncsAgents(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.OpenSQLite(":memory:")
