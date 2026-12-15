@@ -31,12 +31,19 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
+  UserPlus,
 } from 'lucide-react';
 import { api } from '../api';
 import type { AgentSummary, CheckinView, NodeStatus, OKRNode } from '../types';
 import { formatExactTime, formatRelativeTime, initials } from './format';
 import { MarkdownView, formatCheckinPreview } from './MarkdownView';
-import { DeleteNodeAlert, NodeCreateDialog, type CreateDialogTarget } from './NodeDialogs';
+import {
+  AssignAgentsDialog,
+  DeleteNodeAlert,
+  NodeCreateDialog,
+  type AssignDialogTarget,
+  type CreateDialogTarget,
+} from './NodeDialogs';
 import { NodeInspector, type InspectorTab } from './NodeInspector';
 
 interface OkrTreeViewProps {
@@ -127,6 +134,7 @@ export function OkrTreeView({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [expandedCheckins, setExpandedCheckins] = useState<Record<string, boolean>>({});
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('checkins');
+  const [assignTarget, setAssignTarget] = useState<AssignDialogTarget | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<OKRNode | null>(null);
 
   const flatNodes = useMemo(() => flattenTree(tree), [tree]);
@@ -308,8 +316,9 @@ export function OkrTreeView({
               <div
                 className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
                 onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
               >
-              {node.node_type === 'objective' && (
+              {node.node_type === 'objective' ? (
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     render={
@@ -317,8 +326,8 @@ export function OkrTreeView({
                         type="button"
                         size="icon-xs"
                         variant="ghost"
-                        aria-label="Add Sub-Objective or Key Result"
-                        title="Add Sub-Objective or Key Result"
+                        aria-label="Add or Assign"
+                        title="Add Sub-Objective, Key Result, or Assign Agents"
                       >
                         <Plus className="size-3.5" />
                       </Button>
@@ -345,8 +354,28 @@ export function OkrTreeView({
                       </Badge>
                       Add Key Result
                     </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onClick={() => setAssignTarget({ node, parentOwnerIds })}
+                    >
+                      <span className="flex min-w-7 shrink-0 items-center justify-center">
+                        <UserPlus className="size-3.5" />
+                      </span>
+                      Assign Agents
+                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
+              ) : (
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Assign Agents"
+                  title="Assign Agents"
+                  onClick={() => setAssignTarget({ node, parentOwnerIds })}
+                >
+                  <Plus className="size-3.5" />
+                </Button>
               )}
               <DropdownMenu>
                 <DropdownMenuTrigger
@@ -362,6 +391,13 @@ export function OkrTreeView({
                   }
                 />
                 <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onClick={() => setAssignTarget({ node, parentOwnerIds })}
+                  >
+                    <UserPlus className="size-3.5" />
+                    Assign Agents
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   {node.node_type === 'objective' && (
                     <>
                       <DropdownMenuItem
@@ -652,6 +688,13 @@ export function OkrTreeView({
             onSelectNodeId(created.id);
           }
         }}
+      />
+
+      <AssignAgentsDialog
+        target={assignTarget}
+        agents={agents}
+        onClose={() => setAssignTarget(null)}
+        onSuccess={onChanged}
       />
 
       <DeleteNodeAlert
