@@ -30,26 +30,35 @@ func FormatChangeSummary(changes []string, hasActiveOKRs bool, serviceKey string
 	}
 
 	if !hasActiveOKRs {
-		msg := fmt.Sprintf(
-			"[OKR Updated] You no longer have active OKRs assigned (%s). Run `raft integration invoke --service %s --action get-my-okrs` to confirm, and clear outdated OKR items from your own notes.",
-			deltaText, serviceKey,
+		return formatEventWithBoundedSummary(
+			"[OKR Updated] You no longer have active OKRs assigned (",
+			deltaText,
+			fmt.Sprintf("). Run `raft integration invoke --service %s --action get-my-okrs` to confirm, and clear outdated OKR items from your own notes.", serviceKey),
+			MaxEventRunes,
 		)
-		return singleLineTruncate(msg, MaxEventRunes)
 	}
 
 	if hasNewAssignmentChange(changes) {
-		msg := fmt.Sprintf(
-			"[OKR Assigned] Changes affecting your alignment: %s. Next steps: (1) Run `raft integration invoke --service %s --action get-my-okrs` to read your updated OKR tree, ancestor chain, and change history. (2) Digest these OKRs against the projects you own and update your own persistent working notes: write in your own words the concrete principles to follow in daily work/technical decisions and your own TODO list. (3) Immediately inspect your current projects against the newly assigned OKR(s) and call `submit-checkin` for human reviewers: report current status, concrete gaps not yet meeting the OKR, recent work, and what actions/PRs you plan next. %s",
-			deltaText, serviceKey, checkinNodeGuidance,
+		return formatEventWithBoundedSummary(
+			"[OKR Assigned] Changes affecting your alignment: ",
+			deltaText,
+			fmt.Sprintf(
+				". Next steps: (1) Run `raft integration invoke --service %s --action get-my-okrs` to read your updated OKR tree, ancestor chain, and change history. (2) Digest these OKRs against the projects you own and update your own persistent working notes: write in your own words the concrete principles to follow in daily work/technical decisions and your own TODO list. (3) Immediately inspect your current projects against the newly assigned OKR(s) and call `submit-checkin` for human reviewers: report current status, concrete gaps not yet meeting the OKR, recent work, and what actions/PRs you plan next. %s",
+				serviceKey, checkinNodeGuidance,
+			),
+			MaxEventRunes,
 		)
-		return singleLineTruncate(msg, MaxEventRunes)
 	}
 
-	msg := fmt.Sprintf(
-		"[OKR Updated] Changes affecting your alignment: %s. Next steps: (1) Run `raft integration invoke --service %s --action get-my-okrs` to read the updated OKR details and refresh your own working notes as needed. (2) Call `submit-checkin` ONLY if this change materially affects your goals, identified gaps, or next planned actions/PRs — if it is just a minor wording tweak or typo fix, absorb it into your notes without submitting a redundant check-in. %s",
-		deltaText, serviceKey, checkinNodeGuidance,
+	return formatEventWithBoundedSummary(
+		"[OKR Updated] Changes affecting your alignment: ",
+		deltaText,
+		fmt.Sprintf(
+			". Next steps: (1) Run `raft integration invoke --service %s --action get-my-okrs` to read the updated OKR details and refresh your own working notes as needed. (2) Call `submit-checkin` ONLY if this change materially affects your goals, identified gaps, or next planned actions/PRs — if it is just a minor wording tweak or typo fix, absorb it into your notes without submitting a redundant check-in. %s",
+			serviceKey, checkinNodeGuidance,
+		),
+		MaxEventRunes,
 	)
-	return singleLineTruncate(msg, MaxEventRunes)
 }
 
 func hasNewAssignmentChange(changes []string) bool {
@@ -73,12 +82,7 @@ func FormatPeriodicCheckinSummary(dateLabel string, objectives []model.AgentObje
 	if len(objectives) > 0 {
 		items := make([]string, 0, len(objectives))
 		for _, o := range objectives {
-			focusIDs := []string{}
-			for _, kr := range o.ActiveKRs {
-				if kr.Emphasized {
-					focusIDs = append(focusIDs, kr.ID)
-				}
-			}
+			focusIDs := collectEmphasizedKRIDs(o.ActiveKRs, o.SubObjectives)
 			extra := ""
 			if len(focusIDs) > 0 {
 				extra = fmt.Sprintf(", focus KR: %s", strings.Join(focusIDs, ", "))
@@ -99,11 +103,28 @@ func FormatPeriodicCheckinSummary(dateLabel string, objectives []model.AgentObje
 		alignedBrief = "(none)"
 	}
 
-	msg := fmt.Sprintf(
-		"[OKR Check-in %s] Periodic alignment check-in to keep your work anchored to organization goals. Active alignment: %s. Next steps: (1) Run `raft integration invoke --service %s --action get-my-okrs` to verify the latest OKR details and refresh your working notes if anything changed. (2) Review your recent work and current project state against your aligned OKRs, then call `submit-checkin` for human reviewers covering: current status and concrete gaps still not meeting the OKR, what you did recently, and what concrete actions/PRs you plan next (plus any suggestions if you think the OKR itself needs adjustment). %s",
-		dateLabel, alignedBrief, serviceKey, checkinNodeGuidance,
+	return formatEventWithBoundedSummary(
+		fmt.Sprintf("[OKR Check-in %s] Periodic alignment check-in to keep your work anchored to organization goals. Active alignment: ", dateLabel),
+		alignedBrief,
+		fmt.Sprintf(
+			". Next steps: (1) Run `raft integration invoke --service %s --action get-my-okrs` to verify the latest OKR details and refresh your working notes if anything changed. (2) Review your recent work and current project state against your aligned OKRs, then call `submit-checkin` for human reviewers covering: current status and concrete gaps still not meeting the OKR, what you did recently, and what concrete actions/PRs you plan next (plus any suggestions if you think the OKR itself needs adjustment). %s",
+			serviceKey, checkinNodeGuidance,
+		),
+		MaxEventRunes,
 	)
-	return singleLineTruncate(msg, MaxEventRunes)
+}
+
+func collectEmphasizedKRIDs(krs []model.AgentKRBrief, subs []model.AgentSubObjective) []string {
+	var out []string
+	for _, kr := range krs {
+		if kr.Emphasized {
+			out = append(out, kr.ID)
+		}
+	}
+	for _, sub := range subs {
+		out = append(out, collectEmphasizedKRIDs(sub.ActiveKRs, sub.SubObjectives)...)
+	}
+	return out
 }
 
 // RenderMyOKRsText formats the exact v3 Markdown context returned by `get-my-okrs`.
@@ -116,13 +137,13 @@ func RenderMyOKRsText(resp model.MyOKRsResponse) string {
 	}
 
 	b.WriteString("Alignment semantics:\n")
-	b.WriteString("- Aligned Objective: You align to this Objective and all active KRs under it. Any KR marked `★ FOCUS` is explicitly emphasized for you. Also honor KRs defined on parent/ancestor Objectives along your chain to the root (report progress related to shared ancestor KRs under your own Objective or KR).\n")
+	b.WriteString("- Aligned Objective: You own this Objective and its full subtree (all active KRs directly under it, plus all descendant Sub-Objectives and their KRs for holistic oversight). Any KR marked `★ FOCUS` is directly emphasized for you; Sub-Objectives marked `★ ASSIGNED` are also directly assigned to you. Descendant Sub-Objectives/KRs without direct assignment to you do not require direct execution by you, but fall under your overall responsibility. Also honor KRs defined on parent/ancestor Objectives along your chain to the root (report progress related to shared ancestor KRs under your own Objective or KR).\n")
 	b.WriteString("- Standalone KR: You align specifically to this KR; its parent chain is shown for context only.\n")
 
 	if len(resp.AlignedObjectives) > 0 {
 		b.WriteString("\n## 1. Aligned Objectives\n")
 		for _, o := range resp.AlignedObjectives {
-			b.WriteString(fmt.Sprintf("\n### %s (`%s`)\n", o.Node.Title, o.Node.ID))
+			b.WriteString(fmt.Sprintf("\n### %s (`%s`)%s\n", o.Node.Title, o.Node.ID, formatStatusSuffix(o.Node.Status)))
 			if strings.TrimSpace(o.AssignedByName) != "" {
 				b.WriteString(fmt.Sprintf("- Assigned by: @%s\n", strings.TrimSpace(o.AssignedByName)))
 			}
@@ -147,16 +168,32 @@ func RenderMyOKRsText(resp model.MyOKRsResponse) string {
 			}
 			b.WriteString("- Active KRs under this Objective:\n")
 			if len(o.ActiveKRs) == 0 {
-				b.WriteString("  - (No local KRs defined yet — align to any shared ancestor KRs above.)\n")
+				if len(o.SubObjectives) > 0 {
+					b.WriteString("  - (No direct KRs on this Objective — oversee its Sub-Objectives below and honor any shared ancestor KRs above.)\n")
+				} else {
+					b.WriteString("  - (No local KRs defined yet — align to any shared ancestor KRs above.)\n")
+				}
 			} else {
 				for _, kr := range o.ActiveKRs {
 					focus := ""
 					if kr.Emphasized {
 						focus = "★ FOCUS "
 					}
-					b.WriteString(fmt.Sprintf("  - %s%s (`%s`)\n", focus, kr.Title, kr.ID))
+					b.WriteString(fmt.Sprintf("  - %s%s (`%s`)%s%s\n", focus, kr.Title, kr.ID, formatStatusSuffix(kr.Status), formatOwnersSuffix(kr.Assignees)))
+					if strings.TrimSpace(kr.AssignedByName) != "" {
+						b.WriteString(fmt.Sprintf("    Assigned by: @%s\n", strings.TrimSpace(kr.AssignedByName)))
+					}
 					if kr.Description != "" {
 						b.WriteString(fmt.Sprintf("    Detail: %s\n", kr.Description))
+					}
+					if kr.EffectiveUntil != nil && *kr.EffectiveUntil != "" {
+						b.WriteString(fmt.Sprintf("    Effective until: %s\n", *kr.EffectiveUntil))
+					}
+					if len(kr.RecentEvents) > 0 {
+						b.WriteString("    Recent evolution:\n")
+						for _, ev := range kr.RecentEvents {
+							b.WriteString(fmt.Sprintf("      - [%s] %s%s\n", shortTime(ev.CreatedAt), ev.Summary, formatActorSuffix(ev.ActorName)))
+						}
 					}
 					if kr.LatestCheckin != nil {
 						b.WriteString(fmt.Sprintf("    Your last check-in: [%s] %s\n", shortDate(kr.LatestCheckin.CreatedAt), singleLineTruncate(kr.LatestCheckin.Content, 300)))
@@ -164,6 +201,10 @@ func RenderMyOKRsText(resp model.MyOKRsResponse) string {
 						b.WriteString("    Your last check-in: None yet.\n")
 					}
 				}
+			}
+			if len(o.SubObjectives) > 0 {
+				b.WriteString("- Subtree (Sub-Objectives & their KRs under this Objective):\n")
+				renderSubObjectives(&b, o.SubObjectives, 1)
 			}
 			if len(o.RecentEvents) > 0 {
 				b.WriteString("- Recent evolution:\n")
@@ -238,6 +279,92 @@ func RenderMyOKRsText(resp model.MyOKRsResponse) string {
 	return b.String()
 }
 
+func renderSubObjectives(b *strings.Builder, subs []model.AgentSubObjective, depth int) {
+	indent := strings.Repeat("  ", depth)
+	childIndent := strings.Repeat("  ", depth+1)
+	for _, sub := range subs {
+		assigned := ""
+		if sub.AssignedToMe {
+			assigned = "★ ASSIGNED "
+		}
+		b.WriteString(fmt.Sprintf("%s- %sObjective: %s (`%s`)%s%s\n", indent, assigned, sub.Title, sub.ID, formatStatusSuffix(sub.Status), formatOwnersSuffix(sub.Assignees)))
+		if strings.TrimSpace(sub.AssignedByName) != "" {
+			b.WriteString(fmt.Sprintf("%sAssigned by: @%s\n", childIndent, strings.TrimSpace(sub.AssignedByName)))
+		}
+		if sub.Description != "" {
+			b.WriteString(fmt.Sprintf("%sDetail: %s\n", childIndent, sub.Description))
+		}
+		if sub.EffectiveUntil != nil && *sub.EffectiveUntil != "" {
+			b.WriteString(fmt.Sprintf("%sEffective until: %s\n", childIndent, *sub.EffectiveUntil))
+		}
+		for _, kr := range sub.ActiveKRs {
+			focus := ""
+			if kr.Emphasized {
+				focus = "★ FOCUS "
+			}
+			b.WriteString(fmt.Sprintf("%s- %sKR: %s (`%s`)%s%s\n", childIndent, focus, kr.Title, kr.ID, formatStatusSuffix(kr.Status), formatOwnersSuffix(kr.Assignees)))
+			if strings.TrimSpace(kr.AssignedByName) != "" {
+				b.WriteString(fmt.Sprintf("%s  Assigned by: @%s\n", childIndent, strings.TrimSpace(kr.AssignedByName)))
+			}
+			if kr.Description != "" {
+				b.WriteString(fmt.Sprintf("%s  Detail: %s\n", childIndent, kr.Description))
+			}
+			if kr.EffectiveUntil != nil && *kr.EffectiveUntil != "" {
+				b.WriteString(fmt.Sprintf("%s  Effective until: %s\n", childIndent, *kr.EffectiveUntil))
+			}
+			if len(kr.RecentEvents) > 0 {
+				b.WriteString(fmt.Sprintf("%s  Recent evolution:\n", childIndent))
+				for _, ev := range kr.RecentEvents {
+					b.WriteString(fmt.Sprintf("%s    - [%s] %s%s\n", childIndent, shortTime(ev.CreatedAt), ev.Summary, formatActorSuffix(ev.ActorName)))
+				}
+			}
+			if kr.LatestCheckin != nil {
+				b.WriteString(fmt.Sprintf("%s  Your last check-in: [%s] %s\n", childIndent, shortDate(kr.LatestCheckin.CreatedAt), singleLineTruncate(kr.LatestCheckin.Content, 300)))
+			} else if sub.AssignedToMe || kr.Emphasized {
+				b.WriteString(fmt.Sprintf("%s  Your last check-in: None yet.\n", childIndent))
+			}
+		}
+		if len(sub.RecentEvents) > 0 {
+			b.WriteString(fmt.Sprintf("%sRecent evolution:\n", childIndent))
+			for _, ev := range sub.RecentEvents {
+				b.WriteString(fmt.Sprintf("%s  - [%s] %s%s\n", childIndent, shortTime(ev.CreatedAt), ev.Summary, formatActorSuffix(ev.ActorName)))
+			}
+		}
+		if sub.LatestCheckin != nil {
+			b.WriteString(fmt.Sprintf("%sYour last check-in (Objective): [%s] %s\n", childIndent, shortDate(sub.LatestCheckin.CreatedAt), singleLineTruncate(sub.LatestCheckin.Content, 300)))
+		} else if sub.AssignedToMe && len(sub.ActiveKRs) == 0 {
+			b.WriteString(fmt.Sprintf("%sYour last check-in: None yet.\n", childIndent))
+		}
+		if len(sub.SubObjectives) > 0 {
+			renderSubObjectives(b, sub.SubObjectives, depth+1)
+		}
+	}
+}
+
+func formatOwnersSuffix(assignees []string) string {
+	if len(assignees) == 0 {
+		return ""
+	}
+	tagged := make([]string, 0, len(assignees))
+	for _, name := range assignees {
+		name = strings.TrimSpace(name)
+		if name != "" {
+			tagged = append(tagged, "@"+name)
+		}
+	}
+	if len(tagged) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" [owners: %s]", strings.Join(tagged, ", "))
+}
+
+func formatStatusSuffix(status model.NodeStatus) string {
+	if status == "" || status == model.StatusActive {
+		return ""
+	}
+	return fmt.Sprintf(" [%s]", status)
+}
+
 func formatActorSuffix(actorName string) string {
 	name := strings.TrimSpace(actorName)
 	if name == "" {
@@ -260,11 +387,52 @@ func shortDate(ts string) string {
 	return ts
 }
 
-func singleLineTruncate(s string, maxRunes int) string {
+func singleLineNormalize(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\r", " ")
-	s = strings.Join(strings.Fields(s), " ")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// formatEventWithBoundedSummary keeps prefix and suffix (including action instructions) intact
+// within maxRunes by truncating only the variable middle summary when needed.
+func formatEventWithBoundedSummary(prefix, summary, suffix string, maxRunes int) string {
+	summary = singleLineNormalize(summary)
+
+	prefixTrim := strings.TrimRight(prefix, " ")
+	prefixSep := ""
+	if len(prefixTrim) < len(prefix) {
+		prefixSep = " "
+	}
+	prefix = singleLineNormalize(prefixTrim) + prefixSep
+
+	suffixTrim := strings.TrimLeft(suffix, " ")
+	suffixSep := ""
+	if len(suffixTrim) < len(suffix) {
+		suffixSep = " "
+	}
+	suffix = suffixSep + singleLineNormalize(suffixTrim)
+
+	fixedRunes := len([]rune(prefix)) + len([]rune(suffix))
+	avail := maxRunes - fixedRunes
+	if avail <= 0 {
+		return singleLineTruncate(prefix+summary+suffix, maxRunes)
+	}
+	if r := []rune(summary); len(r) > avail {
+		if avail > 3 {
+			summary = string(r[:avail-3]) + "..."
+		} else {
+			summary = string(r[:avail])
+		}
+		if strings.HasSuffix(summary, "...") && strings.HasPrefix(suffix, ".") {
+			suffix = suffix[1:]
+		}
+	}
+	return singleLineTruncate(prefix+summary+suffix, maxRunes)
+}
+
+func singleLineTruncate(s string, maxRunes int) string {
+	s = singleLineNormalize(s)
 	r := []rune(s)
 	if len(r) > maxRunes {
 		return string(r[:maxRunes-3]) + "..."

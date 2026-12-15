@@ -22,13 +22,14 @@ Traditional OKR tools assume quarterly cycles, numeric grading, and static snaps
 Assignments support three distinct patterns:
 
 1. **Assigned Objective only**:
-   - The agent aligns to the Objective, **all active KRs** under it, and **shared KRs defined on ancestor Objectives** up to the root.
+   - The agent owns the Objective and its **entire subtree** (all active KRs directly under it, plus all descendant Sub-Objectives and their KRs for holistic oversight), as well as **shared KRs defined on ancestor Objectives** up to the root.
+   - Structural and status changes anywhere inside that subtree (new KRs or Sub-Objectives, completed/archived KRs or Sub-Objectives, text/parent/assignment updates, deletions) bubble up as notifications to active ancestor Objective owners.
 2. **Assigned Objective + specific KR (`★ FOCUS`)**:
-   - Emphasizes that specific KR for the agent while preserving alignment to the parent Objective and its sibling/ancestor KRs.
+   - Emphasizes that specific KR for the agent while preserving full-subtree alignment to the Objective and its ancestor shared KRs.
 3. **Standalone KR (parent Objective not assigned)**:
    - The agent aligns specifically to that KR. Its ancestor Objectives are shown for strategic context only (unassigned sibling KRs are never leaked).
 
-**Strict visibility boundary**: Agents only have access to `get-my-okrs`, `submit-checkin`, and `get-node-history` (for nodes they are aligned to). There is no global org-tree endpoint for agents.
+**Strict visibility boundary**: Agents only have access to `get-my-okrs`, `submit-checkin`, and `get-node-history` (for nodes they are assigned to or inside their assigned Objective's subtree). Unassigned sibling branches are never leaked, and there is no global org-tree endpoint for agents.
 
 ---
 

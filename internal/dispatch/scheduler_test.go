@@ -181,6 +181,96 @@ func TestRenderMyOKRsTextV3Format(t *testing.T) {
 	}
 }
 
+func TestRenderMyOKRsTextSubtreeAndBoundedLongNotifications(t *testing.T) {
+	deadline := "2026-12-31"
+	resp := model.MyOKRsResponse{
+		AgentID:   "ag-lead",
+		AgentName: "LeadAgent",
+		AlignedObjectives: []model.AgentObjectiveItem{
+			{
+				Node: model.OKRNode{ID: "obj_top", Title: "Platform Reliability", Priority: model.PriorityP0},
+				SubObjectives: []model.AgentSubObjective{
+					{
+						ID:        "obj_sub",
+						Title:     "Geofence Quality",
+						Assignees: []string{"GeofenceEngineer"},
+						ActiveKRs: []model.AgentKRBrief{
+							{ID: "kr_sub1", Title: "Coverage >= 80%", Assignees: []string{"GeofenceEngineer"}},
+						},
+						SubObjectives: []model.AgentSubObjective{
+							{
+								ID:             "obj_leaf",
+								Title:          "Polygon Engine",
+								AssignedToMe:   true,
+								AssignedByName: "alice",
+								Assignees:      []string{"LeadAgent"},
+								RecentEvents: []model.NodeEvent{
+									{ID: "evt_sub", Summary: "Assigned to @LeadAgent", ActorName: "alice", CreatedAt: "2026-12-14T10:00:00Z"},
+								},
+								ActiveKRs: []model.AgentKRBrief{
+									{
+										ID: "kr_leaf1", Title: "Fuzz 1M polygons/day", Emphasized: true,
+										AssignedByName: "alice", EffectiveUntil: &deadline,
+										RecentEvents: []model.NodeEvent{
+											{ID: "evt_kr", Summary: "KR emphasized for @LeadAgent", ActorName: "alice", CreatedAt: "2026-12-14T10:05:00Z"},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	txt := RenderMyOKRsText(resp)
+	for _, want := range []string{
+		"Subtree (Sub-Objectives & their KRs under this Objective):",
+		"Objective: Geofence Quality (`obj_sub`) [owners: @GeofenceEngineer]",
+		"KR: Coverage >= 80% (`kr_sub1`) [owners: @GeofenceEngineer]",
+		"★ ASSIGNED Objective: Polygon Engine (`obj_leaf`) [owners: @LeadAgent]",
+		"Assigned by: @alice",
+		"Effective until: 2026-12-31",
+		"KR emphasized for @LeadAgent (by @alice)",
+		"Assigned to @LeadAgent (by @alice)",
+		"★ FOCUS KR: Fuzz 1M polygons/day (`kr_leaf1`)",
+	} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("expected %q in RenderMyOKRsText:\n%s", want, txt)
+		}
+	}
+
+	// Long batched notifications must preserve KR routing guidance within MaxEventRunes
+	var manyChanges []string
+	for i := 0; i < 20; i++ {
+		manyChanges = append(manyChanges, `Under "Platform Reliability" (obj_top), KR added: "Very long Key Result title describing a detailed operational reliability standard across all services and regions" (kr_1234567890) (by @owner)`)
+	}
+	summary := FormatChangeSummary(manyChanges, true, "nextbillion-okr")
+	if len([]rune(summary)) > MaxEventRunes {
+		t.Fatalf("summary exceeded MaxEventRunes: %d", len([]rune(summary)))
+	}
+	if !strings.Contains(summary, checkinNodeGuidance) {
+		t.Fatalf("long change notification lost checkinNodeGuidance:\n%s", summary)
+	}
+	if !strings.Contains(summary, "get-my-okrs") {
+		t.Fatalf("long change notification lost get-my-okrs instruction:\n%s", summary)
+	}
+
+	var manyObjs []model.AgentObjectiveItem
+	for i := 0; i < 30; i++ {
+		manyObjs = append(manyObjs, model.AgentObjectiveItem{
+			Node: model.OKRNode{ID: "obj_long_123456", Title: "Long Objective Title Spanning Multiple Engineering Initiatives"},
+		})
+	}
+	periodic := FormatPeriodicCheckinSummary("2026-12-15", manyObjs, nil, "nextbillion-okr")
+	if len([]rune(periodic)) > MaxEventRunes {
+		t.Fatalf("periodic summary exceeded MaxEventRunes: %d", len([]rune(periodic)))
+	}
+	if !strings.Contains(periodic, checkinNodeGuidance) {
+		t.Fatalf("long periodic notification lost checkinNodeGuidance:\n%s", periodic)
+	}
+}
+
 func TestSchedulerAutoSyncsAgents(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.OpenSQLite(":memory:")
@@ -296,5 +386,76 @@ func TestSchedulerPersistsPendingAcrossRestart(t *testing.T) {
 	remaining, err := st.ListPendingNotifications(ctx)
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("expected 0 persisted pending rows after flush, got len=%d err=%v", len(remaining), err)
+	}
+}
+
+func TestScheduledRemindersForNestedAssignedObjectivesAndKRs(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	_ = st.UpsertAgents(ctx, []model.AgentCache{
+		{AgentID: "ag-lead", AgentName: "LeadAgent", DisplayName: "LeadAgent", IsActive: true},
+	})
+	if err := st.SetAgentDailyDrive(ctx, "ag-lead", true); err != nil {
+		t.Fatalf("SetAgentDailyDrive: %v", err)
+	}
+	admin := model.Principal{UserID: "u1", Name: "owner", PrincipalType: "human", ServerRole: "owner"}
+
+	oTop, _, err := st.CreateNode(ctx, store.CreateNodeInput{
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Top Objective",
+		Priority:    model.PriorityP1,
+		AssigneeIDs: []string{"ag-lead"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oTop: %v", err)
+	}
+	urgentHours := 4
+	oChild, _, err := st.CreateNode(ctx, store.CreateNodeInput{
+		ParentID:           &oTop.ID,
+		NodeType:           model.NodeTypeObjective,
+		Title:              "Urgent Nested Objective",
+		Priority:           model.PriorityP0,
+		DriveIntervalHours: &urgentHours,
+		AssigneeIDs:        []string{"ag-lead"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oChild: %v", err)
+	}
+	krChild, _, err := st.CreateNode(ctx, store.CreateNodeInput{
+		ParentID:           &oChild.ID,
+		NodeType:           model.NodeTypeKR,
+		Title:              "Urgent Nested KR",
+		Priority:           model.PriorityP0,
+		DriveIntervalHours: &urgentHours,
+		AssigneeIDs:        []string{"ag-lead"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode krChild: %v", err)
+	}
+
+	sender := &mockSender{}
+	sched := NewScheduler(config.Config{RaftClientID: "agent-alignment"}, st, sender)
+	// 10:00 Asia/Shanghai (02:00 UTC) triggers both daily drive and urgent drives
+	sched.nowFunc = func() time.Time { return time.Date(2026, 12, 15, 2, 0, 0, 0, time.UTC) }
+
+	sched.Tick(ctx)
+
+	// Expect 1 daily_drive + 2 urgent_drive events (oChild + krChild)
+	if len(sender.events) != 3 {
+		t.Fatalf("expected 3 events (1 daily + 2 nested urgent), got %d: %+v", len(sender.events), sender.events)
+	}
+	// Verify per-node dispatch logs include daily_drive AND urgent_drive for nested oChild and krChild
+	childLogs, err := st.ListNodeDispatchLogs(ctx, oChild.ID, 10)
+	if err != nil || len(childLogs) < 2 {
+		t.Fatalf("expected daily + urgent dispatch logs on nested oChild, got err=%v logs=%+v", err, childLogs)
+	}
+	krLogs, err := st.ListNodeDispatchLogs(ctx, krChild.ID, 10)
+	if err != nil || len(krLogs) < 2 {
+		t.Fatalf("expected daily + urgent dispatch logs on nested krChild, got err=%v logs=%+v", err, krLogs)
 	}
 }

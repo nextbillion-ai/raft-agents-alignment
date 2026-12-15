@@ -171,7 +171,7 @@ func TestSQLiteStoreV2AlignmentEvolutionAndIsolation(t *testing.T) {
 	}
 
 	// Verify visibility isolation: ag-geo cannot access sibling oNCC
-	if ok, _ := st.IsAgentAssignedOrParentOwner(ctx, oNCC.ID, "ag-geo"); ok {
+	if ok, _ := st.IsAgentAssignedOrAncestorOwner(ctx, oNCC.ID, "ag-geo"); ok {
 		t.Fatalf("ag-geo must NOT have access to sibling Objective oNCC")
 	}
 
@@ -347,5 +347,489 @@ func TestGetAgentOKRsLatestKRCheckinsNo200Cap(t *testing.T) {
 	}
 	if byKR[kr2.ID] == nil || byKR[kr2.ID].Content != "kr2 update" {
 		t.Fatalf("expected kr2 latest check-in, got %+v", byKR[kr2.ID])
+	}
+}
+
+func TestObjectiveSubtreeVisibilityAndBubbleUpNotifications(t *testing.T) {
+	ctx := context.Background()
+	st, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	if err := st.UpsertAgents(ctx, []model.AgentCache{
+		{AgentID: "ag-lead", AgentName: "LeadAgent", DisplayName: "Lead"},
+		{AgentID: "ag-sub", AgentName: "SubAgent", DisplayName: "Sub"},
+		{AgentID: "ag-leaf", AgentName: "LeafAgent", DisplayName: "Leaf"},
+		{AgentID: "ag-other", AgentName: "OtherAgent", DisplayName: "Other"},
+	}); err != nil {
+		t.Fatalf("UpsertAgents: %v", err)
+	}
+	admin := model.Principal{UserID: "u-1", Name: "owner", PrincipalType: "human", ServerRole: "owner"}
+
+	// Root Objective owned by ag-lead + unrelated sibling branch owned by ag-other
+	oTop, _, err := st.CreateNode(ctx, CreateNodeInput{
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Platform Reliability",
+		AssigneeIDs: []string{"ag-lead"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oTop: %v", err)
+	}
+	oOther, _, err := st.CreateNode(ctx, CreateNodeInput{
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Unrelated Initiative",
+		AssigneeIDs: []string{"ag-other"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oOther: %v", err)
+	}
+
+	// 1. Creating a Sub-Objective under oTop must notify ag-lead
+	oSub, notifs, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID:    &oTop.ID,
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Geofence Quality",
+		AssigneeIDs: []string{"ag-sub"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oSub: %v", err)
+	}
+	if len(notifs["ag-lead"]) == 0 || !strings.Contains(notifs["ag-lead"][0], "sub-Objective added") {
+		t.Fatalf("expected ag-lead notification for new sub-Objective, got %+v", notifs["ag-lead"])
+	}
+	if len(notifs["ag-other"]) != 0 {
+		t.Fatalf("unrelated agent should not be notified, got %+v", notifs["ag-other"])
+	}
+
+	// 2. Creating a 3rd-level Sub-Objective and nested KR must notify BOTH ag-sub and ag-lead
+	oLeaf, notifs, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID:    &oSub.ID,
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Polygon Engine",
+		AssigneeIDs: []string{"ag-leaf"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oLeaf: %v", err)
+	}
+	if len(notifs["ag-sub"]) == 0 || len(notifs["ag-lead"]) == 0 {
+		t.Fatalf("expected both ag-sub and ag-lead notified for oLeaf, got sub=%+v lead=%+v", notifs["ag-sub"], notifs["ag-lead"])
+	}
+
+	krLeaf, notifs, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oLeaf.ID,
+		NodeType: model.NodeTypeKR,
+		Title:    "Fuzz 1M polygons/day",
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode krLeaf: %v", err)
+	}
+	if len(notifs["ag-leaf"]) == 0 || len(notifs["ag-sub"]) == 0 || len(notifs["ag-lead"]) == 0 {
+		t.Fatalf("expected leaf/sub/lead all notified for new nested KR, got %+v", notifs)
+	}
+
+	krSub, notifs, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oSub.ID,
+		NodeType: model.NodeTypeKR,
+		Title:    "Unit test coverage >= 80%",
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode krSub: %v", err)
+	}
+	if len(notifs["ag-lead"]) == 0 || !strings.Contains(notifs["ag-lead"][0], "KR added") {
+		t.Fatalf("expected ag-lead notified for krSub, got %+v", notifs["ag-lead"])
+	}
+
+	// 3. GetAgentOKRs for ag-lead must return the full subtree under oTop (and NOT oOther)
+	objs, standalone, err := st.GetAgentOKRs(ctx, "ag-lead", false)
+	if err != nil || len(objs) != 1 || len(standalone) != 0 {
+		t.Fatalf("GetAgentOKRs ag-lead: err=%v objs=%d standalone=%d", err, len(objs), len(standalone))
+	}
+	if len(objs[0].SubObjectives) != 1 || objs[0].SubObjectives[0].ID != oSub.ID {
+		t.Fatalf("expected oSub in oTop.SubObjectives, got %+v", objs[0].SubObjectives)
+	}
+	subView := objs[0].SubObjectives[0]
+	if len(subView.ActiveKRs) != 1 || subView.ActiveKRs[0].ID != krSub.ID {
+		t.Fatalf("expected krSub in oSub.ActiveKRs, got %+v", subView.ActiveKRs)
+	}
+	if len(subView.SubObjectives) != 1 || subView.SubObjectives[0].ID != oLeaf.ID {
+		t.Fatalf("expected oLeaf in oSub.SubObjectives, got %+v", subView.SubObjectives)
+	}
+	leafView := subView.SubObjectives[0]
+	if len(leafView.ActiveKRs) != 1 || leafView.ActiveKRs[0].ID != krLeaf.ID {
+		t.Fatalf("expected krLeaf in oLeaf.ActiveKRs, got %+v", leafView.ActiveKRs)
+	}
+	if len(subView.Assignees) != 1 || subView.Assignees[0] != "SubAgent" {
+		t.Fatalf("expected SubAgent in oSub.Assignees, got %+v", subView.Assignees)
+	}
+
+	// 4. Ancestor owner permissions vs isolation
+	if ok, _ := st.IsAgentAssignedOrAncestorOwner(ctx, krLeaf.ID, "ag-lead"); !ok {
+		t.Fatalf("ag-lead should have subtree access to krLeaf")
+	}
+	if ok, _ := st.IsAgentAssignedOrAncestorOwner(ctx, oLeaf.ID, "ag-lead"); !ok {
+		t.Fatalf("ag-lead should have subtree access to oLeaf")
+	}
+	if ok, _ := st.IsAgentAssignedOrAncestorOwner(ctx, oOther.ID, "ag-lead"); ok {
+		t.Fatalf("ag-lead must NOT have access to unrelated oOther")
+	}
+	if ok, _ := st.IsAgentAssignedOrAncestorOwner(ctx, oTop.ID, "ag-sub"); ok {
+		t.Fatalf("ag-sub must NOT have access to parent oTop")
+	}
+
+	// 5. Completing krLeaf notifies ag-lead and hides krLeaf when includeArchived=false
+	completed := model.StatusCompleted
+	_, notifs, err = st.UpdateNode(ctx, krLeaf.ID, UpdateNodeInput{Status: &completed}, admin)
+	if err != nil {
+		t.Fatalf("UpdateNode complete krLeaf: %v", err)
+	}
+	if len(notifs["ag-lead"]) == 0 || !strings.Contains(notifs["ag-lead"][0], "status changed to completed") {
+		t.Fatalf("expected ag-lead notified when krLeaf completed, got %+v", notifs["ag-lead"])
+	}
+	objs, _, _ = st.GetAgentOKRs(ctx, "ag-lead", false)
+	if len(objs[0].SubObjectives[0].SubObjectives[0].ActiveKRs) != 0 {
+		t.Fatalf("completed krLeaf should be hidden when includeArchived=false")
+	}
+	objsWithArchived, _, _ := st.GetAgentOKRs(ctx, "ag-lead", true)
+	if len(objsWithArchived[0].SubObjectives[0].SubObjectives[0].ActiveKRs) != 1 {
+		t.Fatalf("completed krLeaf should be visible when includeArchived=true")
+	}
+
+	// 6. Archiving oLeaf notifies ag-lead and ag-sub
+	archived := model.StatusArchived
+	_, notifs, err = st.UpdateNode(ctx, oLeaf.ID, UpdateNodeInput{Status: &archived}, admin)
+	if err != nil {
+		t.Fatalf("UpdateNode archive oLeaf: %v", err)
+	}
+	if len(notifs["ag-lead"]) == 0 || !strings.Contains(notifs["ag-lead"][0], "status changed to archived") {
+		t.Fatalf("expected ag-lead notified when oLeaf archived, got %+v", notifs["ag-lead"])
+	}
+	if len(notifs["ag-sub"]) == 0 || !strings.Contains(notifs["ag-sub"][0], "status changed to archived") {
+		t.Fatalf("expected ag-sub notified when oLeaf archived, got %+v", notifs["ag-sub"])
+	}
+
+	// 7. Assigning ag-lead directly to oSub and krSub deduplicates them inside oTop's subtree
+	bothLeadSub := []string{"ag-sub", "ag-lead"}
+	_, notifs, err = st.UpdateNode(ctx, oSub.ID, UpdateNodeInput{AssigneeIDs: &bothLeadSub}, admin)
+	if err != nil {
+		t.Fatalf("UpdateNode assign ag-lead to oSub: %v", err)
+	}
+	if len(notifs["ag-lead"]) == 0 || !strings.Contains(notifs["ag-lead"][0], "Newly assigned") {
+		t.Fatalf("expected direct assignment delta for ag-lead, got %+v", notifs["ag-lead"])
+	}
+	onlyLead := []string{"ag-lead"}
+	_, _, err = st.UpdateNode(ctx, krSub.ID, UpdateNodeInput{AssigneeIDs: &onlyLead}, admin)
+	if err != nil {
+		t.Fatalf("UpdateNode assign ag-lead to krSub: %v", err)
+	}
+	objs, standalone, err = st.GetAgentOKRs(ctx, "ag-lead", false)
+	if err != nil || len(objs) != 1 || len(standalone) != 0 {
+		t.Fatalf("expected oSub & krSub deduplicated under oTop, got objs=%d standalone=%d", len(objs), len(standalone))
+	}
+	if !objs[0].SubObjectives[0].AssignedToMe || !objs[0].SubObjectives[0].ActiveKRs[0].Emphasized {
+		t.Fatalf("expected AssignedToMe=true on oSub and Emphasized=true on krSub: %+v", objs[0].SubObjectives[0])
+	}
+
+	// 8. Deleting a leaf sub-Objective notifies ancestor Objective owner ag-lead
+	oTemp, _, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oSub.ID,
+		NodeType: model.NodeTypeObjective,
+		Title:    "Temporary Sub-O",
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oTemp: %v", err)
+	}
+	notifs, err = st.DeleteNode(ctx, oTemp.ID, admin)
+	if err != nil {
+		t.Fatalf("DeleteNode oTemp: %v", err)
+	}
+	if len(notifs["ag-lead"]) == 0 || !strings.Contains(notifs["ag-lead"][0], "removed Objective") {
+		t.Fatalf("expected ag-lead notified when leaf sub-Objective deleted, got %+v", notifs["ag-lead"])
+	}
+}
+
+func TestSubtreeEdgeCasesInactiveIntermediateDeepNestingMetadataAndScopedMoves(t *testing.T) {
+	ctx := context.Background()
+	st, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	if err := st.UpsertAgents(ctx, []model.AgentCache{
+		{AgentID: "ag-root", AgentName: "RootOwner", DisplayName: "RootOwner"},
+		{AgentID: "ag-a", AgentName: "BranchAOwner", DisplayName: "BranchAOwner"},
+		{AgentID: "ag-b", AgentName: "BranchBOwner", DisplayName: "BranchBOwner"},
+		{AgentID: "ag-m", AgentName: "MovableOwner", DisplayName: "MovableOwner"},
+	}); err != nil {
+		t.Fatalf("UpsertAgents: %v", err)
+	}
+	admin := model.Principal{UserID: "u-1", Name: "alice", PrincipalType: "human", ServerRole: "owner"}
+
+	oRoot, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		NodeType: model.NodeTypeObjective, Title: "Company Root", AssigneeIDs: []string{"ag-root"},
+	}, admin)
+	oBranchA, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oRoot.ID, NodeType: model.NodeTypeObjective, Title: "Secret Branch A", AssigneeIDs: []string{"ag-a"},
+	}, admin)
+	oBranchB, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oRoot.ID, NodeType: model.NodeTypeObjective, Title: "Secret Branch B", AssigneeIDs: []string{"ag-b"},
+	}, admin)
+	oMovable, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oBranchA.ID, NodeType: model.NodeTypeObjective, Title: "Shared Service", AssigneeIDs: []string{"ag-m"},
+	}, admin)
+
+	// 1. Scoped move notifications: Branch A owner must not see Branch B title, and vice versa
+	_, moveNotifs, err := st.UpdateNode(ctx, oMovable.ID, UpdateNodeInput{ParentID: &oBranchB.ID}, admin)
+	if err != nil {
+		t.Fatalf("UpdateNode move: %v", err)
+	}
+	if len(moveNotifs["ag-a"]) == 0 || !strings.Contains(moveNotifs["ag-a"][0], "moved out of") || strings.Contains(moveNotifs["ag-a"][0], "Secret Branch B") {
+		t.Fatalf("ag-a move notification leaked opposite branch or wrong wording: %+v", moveNotifs["ag-a"])
+	}
+	if len(moveNotifs["ag-b"]) == 0 || !strings.Contains(moveNotifs["ag-b"][0], "moved under") || strings.Contains(moveNotifs["ag-b"][0], "Secret Branch A") {
+		t.Fatalf("ag-b move notification leaked opposite branch or wrong wording: %+v", moveNotifs["ag-b"])
+	}
+	if len(moveNotifs["ag-root"]) == 0 || !strings.Contains(moveNotifs["ag-root"][0], "Secret Branch A") || !strings.Contains(moveNotifs["ag-root"][0], "Secret Branch B") {
+		t.Fatalf("ag-root should see both branches in move delta: %+v", moveNotifs["ag-root"])
+	}
+	if len(moveNotifs["ag-m"]) == 0 || !strings.Contains(moveNotifs["ag-m"][0], "Secret Branch A") || !strings.Contains(moveNotifs["ag-m"][0], "Secret Branch B") {
+		t.Fatalf("ag-m should see both branches in move delta: %+v", moveNotifs["ag-m"])
+	}
+
+	// 2. Preserve assignment metadata (AssignedByName, EffectiveUntil, RecentEvents) for nested directly assigned nodes
+	deadline := "2026-12-31"
+	objDeadline := "2026-11-30"
+	krFocused, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID:       &oMovable.ID,
+		NodeType:       model.NodeTypeKR,
+		Title:          "Critical SLA",
+		EffectiveUntil: &deadline,
+		AssigneeIDs:    []string{"ag-root"},
+	}, admin)
+	assignRootAndM := []string{"ag-m", "ag-root"}
+	_, _, _ = st.UpdateNode(ctx, oMovable.ID, UpdateNodeInput{
+		EffectiveUntil: &objDeadline,
+		AssigneeIDs:    &assignRootAndM,
+	}, admin)
+
+	// 3. Archiving intermediate oBranchB must keep active descendants (oMovable, krFocused) visible to ag-root
+	archived := model.StatusArchived
+	_, _, err = st.UpdateNode(ctx, oBranchB.ID, UpdateNodeInput{Status: &archived}, admin)
+	if err != nil {
+		t.Fatalf("archive oBranchB: %v", err)
+	}
+	objs, standalone, err := st.GetAgentOKRs(ctx, "ag-root", false)
+	if err != nil || len(objs) != 1 || len(standalone) != 0 {
+		t.Fatalf("GetAgentOKRs ag-root: err=%v objs=%d standalone=%d", err, len(objs), len(standalone))
+	}
+	var foundBranchB *model.AgentSubObjective
+	for i := range objs[0].SubObjectives {
+		if objs[0].SubObjectives[i].ID == oBranchB.ID {
+			foundBranchB = &objs[0].SubObjectives[i]
+		}
+	}
+	if foundBranchB == nil || foundBranchB.Status != model.StatusArchived || len(foundBranchB.SubObjectives) != 1 {
+		t.Fatalf("expected archived intermediate oBranchB carrying active oMovable, got %+v", objs[0].SubObjectives)
+	}
+	nestedMovable := foundBranchB.SubObjectives[0]
+	if !nestedMovable.AssignedToMe || nestedMovable.AssignedByName != "alice" || nestedMovable.EffectiveUntil == nil || *nestedMovable.EffectiveUntil != objDeadline || len(nestedMovable.RecentEvents) == 0 {
+		t.Fatalf("expected nested assigned Objective metadata + EffectiveUntil preserved, got %+v", nestedMovable)
+	}
+	if len(nestedMovable.ActiveKRs) != 1 || nestedMovable.ActiveKRs[0].ID != krFocused.ID {
+		t.Fatalf("expected krFocused under nestedMovable, got %+v", nestedMovable.ActiveKRs)
+	}
+	nestedKR := nestedMovable.ActiveKRs[0]
+	if !nestedKR.Emphasized || nestedKR.AssignedByName != "alice" || nestedKR.EffectiveUntil == nil || *nestedKR.EffectiveUntil != deadline || len(nestedKR.RecentEvents) == 0 {
+		t.Fatalf("expected nested emphasized KR metadata preserved, got %+v", nestedKR)
+	}
+
+	// 4. Deep nesting (>20 levels) must keep deeply nested assigned Objective visible
+	parentID := oRoot.ID
+	var deepLeafID string
+	for i := 1; i <= 23; i++ {
+		var assignees []string
+		if i == 23 {
+			assignees = []string{"ag-root"}
+		}
+		pid := parentID
+		n, _, err := st.CreateNode(ctx, CreateNodeInput{
+			ParentID:    &pid,
+			NodeType:    model.NodeTypeObjective,
+			Title:       "Deep Level",
+			AssigneeIDs: assignees,
+		}, admin)
+		if err != nil {
+			t.Fatalf("CreateNode deep level %d: %v", i, err)
+		}
+		parentID = n.ID
+		if i == 23 {
+			deepLeafID = n.ID
+		}
+	}
+	objs, _, err = st.GetAgentOKRs(ctx, "ag-root", false)
+	if err != nil {
+		t.Fatalf("GetAgentOKRs deep: %v", err)
+	}
+	var findSub func(subs []model.AgentSubObjective, target string) *model.AgentSubObjective
+	findSub = func(subs []model.AgentSubObjective, target string) *model.AgentSubObjective {
+		for i := range subs {
+			if subs[i].ID == target {
+				return &subs[i]
+			}
+			if found := findSub(subs[i].SubObjectives, target); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+	deepFound := findSub(objs[0].SubObjectives, deepLeafID)
+	if deepFound == nil || !deepFound.AssignedToMe {
+		t.Fatalf("expected depth-23 assigned Objective %s to remain visible in subtree", deepLeafID)
+	}
+
+	// 5. Sanitize KR parent_changed history so moving a KR from Branch A -> Branch B does not leak Branch A to ag-b
+	activeStatus := model.StatusActive
+	_, _, _ = st.UpdateNode(ctx, oBranchB.ID, UpdateNodeInput{Status: &activeStatus}, admin)
+	krMoved, _, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oBranchA.ID, NodeType: model.NodeTypeKR, Title: "Portable KR",
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode krMoved: %v", err)
+	}
+	assignB := []string{"ag-b"}
+	_, _, err = st.UpdateNode(ctx, krMoved.ID, UpdateNodeInput{
+		ParentID:    &oBranchB.ID,
+		AssigneeIDs: &assignB,
+	}, admin)
+	if err != nil {
+		t.Fatalf("move krMoved to oBranchB: %v", err)
+	}
+	bObjs, _, err := st.GetAgentOKRs(ctx, "ag-b", false)
+	if err != nil || len(bObjs) != 1 || len(bObjs[0].ActiveKRs) != 1 {
+		t.Fatalf("GetAgentOKRs ag-b: err=%v objs=%+v", err, bObjs)
+	}
+	for _, ev := range bObjs[0].ActiveKRs[0].RecentEvents {
+		if strings.Contains(ev.Summary, "Secret Branch A") || strings.Contains(ev.DetailJSON, oBranchA.ID) || strings.Contains(ev.DetailJSON, "Secret Branch A") {
+			t.Fatalf("ag-b KR recent event leaked opposite branch A: %+v", ev)
+		}
+	}
+	for _, ev := range bObjs[0].RecentEvents {
+		if strings.Contains(ev.DetailJSON, oBranchA.ID) {
+			t.Fatalf("ag-b Objective child_added detail leaked opposite branch A ID: %+v", ev)
+		}
+	}
+
+	// 6. Keep assigned Objective visible when a KR sits between two Objectives assigned to the same agent
+	oUnderKR, _, err := st.CreateNode(ctx, CreateNodeInput{
+		ParentID:    &krMoved.ID,
+		NodeType:    model.NodeTypeObjective,
+		Title:       "Objective Under KR",
+		AssigneeIDs: []string{"ag-b"},
+	}, admin)
+	if err != nil {
+		t.Fatalf("CreateNode oUnderKR: %v", err)
+	}
+	bObjs, _, err = st.GetAgentOKRs(ctx, "ag-b", false)
+	if err != nil {
+		t.Fatalf("GetAgentOKRs ag-b with KR-parented Objective: %v", err)
+	}
+	foundUnderKR := false
+	for _, o := range bObjs {
+		if o.Node.ID == oUnderKR.ID {
+			foundUnderKR = true
+		}
+	}
+	if !foundUnderKR {
+		t.Fatalf("expected KR-parented assigned Objective %s to remain visible in AlignedObjectives, got %+v", oUnderKR.ID, bObjs)
+	}
+
+	// 7. Historical ancestor path strings must not leak after a parent Objective later moves into viewer's subtree
+	oSubInA, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oBranchA.ID, NodeType: model.NodeTypeObjective, Title: "Transferable Sub",
+	}, admin)
+	oSubInAChild, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oSubInA.ID, NodeType: model.NodeTypeObjective, Title: "Transferable Child",
+	}, admin)
+	krInner, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oSubInA.ID, NodeType: model.NodeTypeKR, Title: "Inner KR", AssigneeIDs: []string{"ag-b"},
+	}, admin)
+	// Move krInner from oSubInA -> oSubInAChild while both still live under Secret Branch A
+	_, _, err = st.UpdateNode(ctx, krInner.ID, UpdateNodeInput{ParentID: &oSubInAChild.ID}, admin)
+	if err != nil {
+		t.Fatalf("move krInner inside A: %v", err)
+	}
+	// Now move oSubInA (and its subtree) into Secret Branch B
+	_, _, err = st.UpdateNode(ctx, oSubInA.ID, UpdateNodeInput{ParentID: &oBranchB.ID}, admin)
+	if err != nil {
+		t.Fatalf("move oSubInA into B: %v", err)
+	}
+	bObjs, _, err = st.GetAgentOKRs(ctx, "ag-b", false)
+	if err != nil {
+		t.Fatalf("GetAgentOKRs ag-b after subtree transfer: %v", err)
+	}
+	var findKR func(subs []model.AgentSubObjective, targetID string) *model.AgentKRBrief
+	findKR = func(subs []model.AgentSubObjective, targetID string) *model.AgentKRBrief {
+		for i := range subs {
+			for j := range subs[i].ActiveKRs {
+				if subs[i].ActiveKRs[j].ID == targetID {
+					return &subs[i].ActiveKRs[j]
+				}
+			}
+			if found := findKR(subs[i].SubObjectives, targetID); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+	innerKRView := findKR(bObjs[0].SubObjectives, krInner.ID)
+	if innerKRView == nil {
+		t.Fatalf("expected krInner inside ag-b's transferred subtree")
+	}
+	for _, ev := range innerKRView.RecentEvents {
+		if strings.Contains(ev.Summary, "Secret Branch A") || strings.Contains(ev.DetailJSON, "Secret Branch A") || strings.Contains(ev.DetailJSON, oBranchA.ID) {
+			t.Fatalf("transferred KR event leaked historical out-of-scope ancestor Branch A: %+v", ev)
+		}
+	}
+
+	// 8. Assigned child Objective sorting before its assigned ancestor must still expand ancestor's other branches
+	oAncestor, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		NodeType: model.NodeTypeObjective, Title: "Sort Ancestor", SortOrder: 100, AssigneeIDs: []string{"ag-m"},
+	}, admin)
+	oSortedChild, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oAncestor.ID, NodeType: model.NodeTypeObjective, Title: "Sort Child First", SortOrder: 1, AssigneeIDs: []string{"ag-m"},
+	}, admin)
+	oOtherBranch, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oAncestor.ID, NodeType: model.NodeTypeObjective, Title: "Sibling Owned Branch", SortOrder: 50,
+	}, admin)
+	krInternal, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oOtherBranch.ID, NodeType: model.NodeTypeKR, Title: "Internal Move KR", AssigneeIDs: []string{"ag-m"},
+	}, admin)
+	_, _, err = st.UpdateNode(ctx, krInternal.ID, UpdateNodeInput{ParentID: &oSortedChild.ID}, admin)
+	if err != nil {
+		t.Fatalf("move krInternal between owned branches: %v", err)
+	}
+	mObjs, _, err := st.GetAgentOKRs(ctx, "ag-m", false)
+	if err != nil {
+		t.Fatalf("GetAgentOKRs ag-m: %v", err)
+	}
+	var internalKRView *model.AgentKRBrief
+	for _, o := range mObjs {
+		if o.Node.ID == oAncestor.ID {
+			internalKRView = findKR(o.SubObjectives, krInternal.ID)
+		}
+	}
+	if internalKRView == nil {
+		t.Fatalf("expected krInternal in ag-m's oAncestor subtree")
+	}
+	sawBothOwnedParents := false
+	for _, ev := range internalKRView.RecentEvents {
+		if ev.EventType == model.EventParentChanged && strings.Contains(ev.Summary, "Sibling Owned Branch") && strings.Contains(ev.Summary, "Sort Child First") {
+			sawBothOwnedParents = true
+		}
+	}
+	if !sawBothOwnedParents {
+		t.Fatalf("expected move between owned branches to preserve former parent in summary even when child sorts before ancestor, got %+v", internalKRView.RecentEvents)
 	}
 }

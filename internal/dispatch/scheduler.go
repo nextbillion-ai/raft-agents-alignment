@@ -423,18 +423,7 @@ func (s *Scheduler) runScheduledDrives(ctx context.Context) {
 			if err != nil {
 				continue
 			}
-			var uObjs []model.AgentObjectiveItem
-			var uKRs []model.AgentKRItem
-			for _, o := range objs {
-				if o.Node.ID == n.ID {
-					uObjs = append(uObjs, o)
-				}
-			}
-			for _, k := range krs {
-				if k.Node.ID == n.ID {
-					uKRs = append(uKRs, k)
-				}
-			}
+			uObjs, uKRs := findAssignedUrgentTargets(objs, krs, n.ID)
 			if len(uObjs) == 0 && len(uKRs) == 0 {
 				continue
 			}
@@ -577,14 +566,109 @@ func (s *Scheduler) serviceKey() string {
 }
 
 func collectNodeIDs(objs []model.AgentObjectiveItem, krs []model.AgentKRItem) []string {
-	out := make([]string, 0, len(objs)+len(krs))
+	seen := map[string]bool{}
+	var out []string
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	var walkSubs func(subs []model.AgentSubObjective)
+	walkSubs = func(subs []model.AgentSubObjective) {
+		for _, sub := range subs {
+			if sub.AssignedToMe {
+				add(sub.ID)
+			}
+			for _, kr := range sub.ActiveKRs {
+				if kr.Emphasized {
+					add(kr.ID)
+				}
+			}
+			walkSubs(sub.SubObjectives)
+		}
+	}
 	for _, o := range objs {
-		out = append(out, o.Node.ID)
+		add(o.Node.ID)
+		for _, kr := range o.ActiveKRs {
+			if kr.Emphasized {
+				add(kr.ID)
+			}
+		}
+		walkSubs(o.SubObjectives)
 	}
 	for _, k := range krs {
-		out = append(out, k.Node.ID)
+		add(k.Node.ID)
 	}
 	return out
+}
+
+// findAssignedUrgentTargets matches a directly assigned Objective or KR by nodeID
+// anywhere inside the agent's aligned Objectives (including nested sub-Objectives and emphasized KRs)
+// or standalone KRs.
+func findAssignedUrgentTargets(objs []model.AgentObjectiveItem, krs []model.AgentKRItem, targetID string) ([]model.AgentObjectiveItem, []model.AgentKRItem) {
+	var uObjs []model.AgentObjectiveItem
+	var uKRs []model.AgentKRItem
+	var walkSubs func(subs []model.AgentSubObjective)
+	walkSubs = func(subs []model.AgentSubObjective) {
+		for _, sub := range subs {
+			if sub.ID == targetID && sub.AssignedToMe {
+				uObjs = append(uObjs, model.AgentObjectiveItem{
+					Node: model.OKRNode{
+						ID:          sub.ID,
+						NodeType:    model.NodeTypeObjective,
+						Title:       sub.Title,
+						Description: sub.Description,
+						Priority:    sub.Priority,
+						Status:      sub.Status,
+					},
+					ActiveKRs:     sub.ActiveKRs,
+					SubObjectives: sub.SubObjectives,
+				})
+			}
+			for _, kr := range sub.ActiveKRs {
+				if kr.ID == targetID && kr.Emphasized {
+					uKRs = append(uKRs, model.AgentKRItem{
+						Node: model.OKRNode{
+							ID:          kr.ID,
+							NodeType:    model.NodeTypeKR,
+							Title:       kr.Title,
+							Description: kr.Description,
+							Priority:    kr.Priority,
+							Status:      kr.Status,
+						},
+					})
+				}
+			}
+			walkSubs(sub.SubObjectives)
+		}
+	}
+	for _, o := range objs {
+		if o.Node.ID == targetID {
+			uObjs = append(uObjs, o)
+		}
+		for _, kr := range o.ActiveKRs {
+			if kr.ID == targetID && kr.Emphasized {
+				uKRs = append(uKRs, model.AgentKRItem{
+					Node: model.OKRNode{
+						ID:          kr.ID,
+						NodeType:    model.NodeTypeKR,
+						Title:       kr.Title,
+						Description: kr.Description,
+						Priority:    kr.Priority,
+						Status:      kr.Status,
+					},
+				})
+			}
+		}
+		walkSubs(o.SubObjectives)
+	}
+	for _, k := range krs {
+		if k.Node.ID == targetID {
+			uKRs = append(uKRs, k)
+		}
+	}
+	return uObjs, uKRs
 }
 
 func parseHHMM(s string, defH, defM int) (int, int) {

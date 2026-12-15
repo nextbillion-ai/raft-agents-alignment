@@ -227,6 +227,48 @@ func TestEndToEndV2ServerRBACAndAgentWorkflow(t *testing.T) {
 	if dash.Counts.CheckinsLast24h != 3 || dash.Counts.AssignedAgents != 2 {
 		t.Fatalf("unexpected dashboard counts: %+v", dash.Counts)
 	}
+
+	// 8. Parent Objective owner sees full subtree (all child Objectives & KRs), can inspect descendant history,
+	//    and is not nagged to submit check-ins for delegated child-Objective KRs.
+	leadAgentHdr := `{"user_id":"ag-lead","principal_type":"agent","name":"EngLead","display_name":"EngLead","server_id":"s1","server_role":"member"}`
+	rAssignLead := doReq(http.MethodPatch, "/okr/api/nodes/"+oEng.ID, adminHdr, map[string]any{
+		"assignee_ids": []string{"ag-lead"},
+	})
+	if rAssignLead.Code != http.StatusOK {
+		t.Fatalf("assign lead to oEng: status=%d body=%s", rAssignLead.Code, rAssignLead.Body.String())
+	}
+	rLeadOKRs := doReq(http.MethodGet, "/okr/api/agent/my-okrs", leadAgentHdr, nil)
+	if rLeadOKRs.Code != http.StatusOK {
+		t.Fatalf("lead get-my-okrs status=%d body=%s", rLeadOKRs.Code, rLeadOKRs.Body.String())
+	}
+	var leadResp model.MyOKRsResponse
+	if err := json.Unmarshal(rLeadOKRs.Body.Bytes(), &leadResp); err != nil {
+		t.Fatalf("unmarshal lead my-okrs: %v", err)
+	}
+	if len(leadResp.AlignedObjectives) != 1 || len(leadResp.AlignedObjectives[0].SubObjectives) != 2 {
+		t.Fatalf("expected 1 aligned Objective with 2 sub-Objectives for lead, got %+v", leadResp.AlignedObjectives)
+	}
+	if !strings.Contains(leadResp.Text, "提高Geofence工程质量") || !strings.Contains(leadResp.Text, "提高NCC工程质量") || !strings.Contains(leadResp.Text, "降低回归率") {
+		t.Fatalf("expected full subtree in lead my-okrs text:\n%s", leadResp.Text)
+	}
+	if rLeadHist := doReq(http.MethodGet, "/okr/api/agent/nodes/"+nccKR.ID+"/checkins", leadAgentHdr, nil); rLeadHist.Code != http.StatusOK || !strings.Contains(rLeadHist.Body.String(), "已记录基线") {
+		t.Fatalf("lead should read descendant KR check-in history: status=%d body=%s", rLeadHist.Code, rLeadHist.Body.String())
+	}
+	// Check in on oEng's own direct KR -> remaining must NOT include delegated child-Objective KRs (kr, nccKR)
+	engDirectKR := leadResp.AlignedObjectives[0].ActiveKRs[0]
+	rLeadCI := doReq(http.MethodPost, "/okr/api/agent/checkins", leadAgentHdr, map[string]any{
+		"node_id": engDirectKR.ID,
+		"content": "整体单测规范已下发。",
+	})
+	var leadCIResp struct {
+		Remaining []string `json:"remaining_node_list"`
+	}
+	if rLeadCI.Code != http.StatusCreated || json.Unmarshal(rLeadCI.Body.Bytes(), &leadCIResp) != nil {
+		t.Fatalf("lead checkin failed: status=%d body=%s", rLeadCI.Code, rLeadCI.Body.String())
+	}
+	if len(leadCIResp.Remaining) != 0 {
+		t.Fatalf("lead should not be nagged for delegated sub-Objective KRs, got remaining=%+v", leadCIResp.Remaining)
+	}
 }
 
 func TestGzipAndAssetCacheHeaders(t *testing.T) {
