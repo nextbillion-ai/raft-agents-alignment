@@ -128,17 +128,47 @@ func TestRenderMyOKRsTextV3Format(t *testing.T) {
 					},
 				},
 				ActiveKRs: []model.AgentKRBrief{
-					{ID: "kr_1", Title: "Zero credential leaks", Priority: model.PriorityP0, Emphasized: true},
+					{
+						ID: "kr_1", Title: "Zero credential leaks", Priority: model.PriorityP0, Emphasized: true,
+						LatestCheckin: &model.CheckinView{
+							ID: "chk_1", NodeID: "kr_1", Content: "CI secret scanner enabled", CreatedAt: "2026-12-14T08:00:00Z",
+						},
+					},
+					{ID: "kr_2", Title: "Unit test coverage >= 80%", Priority: model.PriorityP1},
 				},
 				RecentEvents: []model.NodeEvent{
 					{ID: "evt_1", Summary: "Assigned to @ServiceEngineer", ActorName: "alice", CreatedAt: "2026-12-08T22:21:28Z"},
 				},
+			},
+			{
+				Node: model.OKRNode{ID: "obj_empty", Title: "Explore next-gen evals", Priority: model.PriorityP2},
 			},
 		},
 	}
 	txt := RenderMyOKRsText(resp)
 	if !strings.Contains(txt, "★ FOCUS") || !strings.Contains(txt, "Shared KR: Follow safe rollout checklist") {
 		t.Fatalf("missing expected v3 sections in RenderMyOKRsText:\n%s", txt)
+	}
+	if !strings.Contains(txt, "    Your last check-in: [2026-12-14] CI secret scanner enabled") {
+		t.Fatalf("missing KR latest check-in in RenderMyOKRsText:\n%s", txt)
+	}
+	if !strings.Contains(txt, "    Your last check-in: None yet.") {
+		t.Fatalf("missing KR without check-in marker in RenderMyOKRsText:\n%s", txt)
+	}
+	// Objective with active KRs and no Objective check-in should not show a misleading top-level "None yet.",
+	// while an Objective without active KRs should still show "- Your last check-in: None yet.".
+	parts := strings.Split(txt, "### Explore next-gen evals")
+	if len(parts) != 2 {
+		t.Fatalf("expected second Objective section:\n%s", txt)
+	}
+	if strings.Contains(parts[0], "\n- Your last check-in: None yet.") {
+		t.Fatalf("Objective with active KRs should not display top-level None yet.:\n%s", parts[0])
+	}
+	if !strings.Contains(parts[1], "\n- Your last check-in: None yet.") {
+		t.Fatalf("Objective without active KRs should display top-level None yet.:\n%s", parts[1])
+	}
+	if !strings.Contains(txt, "report progress related to shared ancestor KRs under your own Objective or KR") {
+		t.Fatalf("missing shared ancestor KR guidance in RenderMyOKRsText:\n%s", txt)
 	}
 	if !strings.Contains(txt, "- Assigned by: @alice") || !strings.Contains(txt, "Assigned to @ServiceEngineer (by @alice)") {
 		t.Fatalf("missing assigner/actor attribution in RenderMyOKRsText:\n%s", txt)

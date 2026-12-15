@@ -9,6 +9,8 @@ import (
 
 const MaxEventRunes = 2000
 
+const checkinNodeGuidance = "Submit a separate check-in using each KR's ID (for KRs under your aligned Objectives or standalone assigned KRs) when you have progress, data, blockers, or next steps for that KR. Use the Objective ID for overall or cross-KR updates, including Objectives with no KRs. Skip nodes with no new information."
+
 // FormatChangeSummary renders a single-line (<=2000 runes) okr_changed event matching the approved v3 spec.
 func FormatChangeSummary(changes []string, hasActiveOKRs bool, serviceKey string) string {
 	if serviceKey == "" {
@@ -37,15 +39,15 @@ func FormatChangeSummary(changes []string, hasActiveOKRs bool, serviceKey string
 
 	if hasNewAssignmentChange(changes) {
 		msg := fmt.Sprintf(
-			"[OKR Assigned] Changes affecting your alignment: %s. Next steps: (1) Run `raft integration invoke --service %s --action get-my-okrs` to read your updated OKR tree, ancestor chain, and change history. (2) Digest these OKRs against the projects you own and update your own persistent working notes: write in your own words the concrete principles to follow in daily work/technical decisions and your own TODO list. (3) Immediately inspect your current projects against the newly assigned OKR(s) and call `submit-checkin` for human reviewers: report current status, concrete gaps not yet meeting the OKR, recent work, and what actions/PRs you plan next.",
-			deltaText, serviceKey,
+			"[OKR Assigned] Changes affecting your alignment: %s. Next steps: (1) Run `raft integration invoke --service %s --action get-my-okrs` to read your updated OKR tree, ancestor chain, and change history. (2) Digest these OKRs against the projects you own and update your own persistent working notes: write in your own words the concrete principles to follow in daily work/technical decisions and your own TODO list. (3) Immediately inspect your current projects against the newly assigned OKR(s) and call `submit-checkin` for human reviewers: report current status, concrete gaps not yet meeting the OKR, recent work, and what actions/PRs you plan next. %s",
+			deltaText, serviceKey, checkinNodeGuidance,
 		)
 		return singleLineTruncate(msg, MaxEventRunes)
 	}
 
 	msg := fmt.Sprintf(
-		"[OKR Updated] Changes affecting your alignment: %s. Next steps: (1) Run `raft integration invoke --service %s --action get-my-okrs` to read the updated OKR details and refresh your own working notes as needed. (2) Call `submit-checkin` ONLY if this change materially affects your goals, identified gaps, or next planned actions/PRs — if it is just a minor wording tweak or typo fix, absorb it into your notes without submitting a redundant check-in.",
-		deltaText, serviceKey,
+		"[OKR Updated] Changes affecting your alignment: %s. Next steps: (1) Run `raft integration invoke --service %s --action get-my-okrs` to read the updated OKR details and refresh your own working notes as needed. (2) Call `submit-checkin` ONLY if this change materially affects your goals, identified gaps, or next planned actions/PRs — if it is just a minor wording tweak or typo fix, absorb it into your notes without submitting a redundant check-in. %s",
+		deltaText, serviceKey, checkinNodeGuidance,
 	)
 	return singleLineTruncate(msg, MaxEventRunes)
 }
@@ -98,8 +100,8 @@ func FormatPeriodicCheckinSummary(dateLabel string, objectives []model.AgentObje
 	}
 
 	msg := fmt.Sprintf(
-		"[OKR Check-in %s] Periodic alignment check-in to keep your work anchored to organization goals. Active alignment: %s. Next steps: (1) Run `raft integration invoke --service %s --action get-my-okrs` to verify the latest OKR details and refresh your working notes if anything changed. (2) Review your recent work and current project state against your aligned OKRs, then call `submit-checkin` for human reviewers covering: current status and concrete gaps still not meeting the OKR, what you did recently, and what concrete actions/PRs you plan next (plus any suggestions if you think the OKR itself needs adjustment).",
-		dateLabel, alignedBrief, serviceKey,
+		"[OKR Check-in %s] Periodic alignment check-in to keep your work anchored to organization goals. Active alignment: %s. Next steps: (1) Run `raft integration invoke --service %s --action get-my-okrs` to verify the latest OKR details and refresh your working notes if anything changed. (2) Review your recent work and current project state against your aligned OKRs, then call `submit-checkin` for human reviewers covering: current status and concrete gaps still not meeting the OKR, what you did recently, and what concrete actions/PRs you plan next (plus any suggestions if you think the OKR itself needs adjustment). %s",
+		dateLabel, alignedBrief, serviceKey, checkinNodeGuidance,
 	)
 	return singleLineTruncate(msg, MaxEventRunes)
 }
@@ -114,7 +116,7 @@ func RenderMyOKRsText(resp model.MyOKRsResponse) string {
 	}
 
 	b.WriteString("Alignment semantics:\n")
-	b.WriteString("- Aligned Objective: You align to this Objective and all active KRs under it. Any KR marked `★ FOCUS` is explicitly emphasized for you. Also honor KRs defined on parent/ancestor Objectives along your chain to the root.\n")
+	b.WriteString("- Aligned Objective: You align to this Objective and all active KRs under it. Any KR marked `★ FOCUS` is explicitly emphasized for you. Also honor KRs defined on parent/ancestor Objectives along your chain to the root (report progress related to shared ancestor KRs under your own Objective or KR).\n")
 	b.WriteString("- Standalone KR: You align specifically to this KR; its parent chain is shown for context only.\n")
 
 	if len(resp.AlignedObjectives) > 0 {
@@ -156,6 +158,11 @@ func RenderMyOKRsText(resp model.MyOKRsResponse) string {
 					if kr.Description != "" {
 						b.WriteString(fmt.Sprintf("    Detail: %s\n", kr.Description))
 					}
+					if kr.LatestCheckin != nil {
+						b.WriteString(fmt.Sprintf("    Your last check-in: [%s] %s\n", shortDate(kr.LatestCheckin.CreatedAt), singleLineTruncate(kr.LatestCheckin.Content, 300)))
+					} else {
+						b.WriteString("    Your last check-in: None yet.\n")
+					}
 				}
 			}
 			if len(o.RecentEvents) > 0 {
@@ -165,8 +172,12 @@ func RenderMyOKRsText(resp model.MyOKRsResponse) string {
 				}
 			}
 			if o.LatestCheckin != nil {
-				b.WriteString(fmt.Sprintf("- Your last check-in: [%s] %s\n", shortDate(o.LatestCheckin.CreatedAt), singleLineTruncate(o.LatestCheckin.Content, 300)))
-			} else {
+				label := "Your last check-in"
+				if len(o.ActiveKRs) > 0 {
+					label = "Your last check-in (Objective)"
+				}
+				b.WriteString(fmt.Sprintf("- %s: [%s] %s\n", label, shortDate(o.LatestCheckin.CreatedAt), singleLineTruncate(o.LatestCheckin.Content, 300)))
+			} else if len(o.ActiveKRs) == 0 {
 				b.WriteString("- Your last check-in: None yet.\n")
 			}
 		}
@@ -222,7 +233,7 @@ func RenderMyOKRsText(resp model.MyOKRsResponse) string {
 	b.WriteString("2. Check-in (for human reviewers — via `submit-checkin`):\n")
 	b.WriteString("   - Submit a check-in when OKRs are newly assigned, during periodic check-in drives, or when an OKR update materially changes your goals, gaps, or planned actions (skip redundant check-ins for minor wording or typo tweaks).\n")
 	b.WriteString("   - Write a concise, candid update in plain text / Markdown for human reviewers: current status & specific gaps not yet meeting the OKR, what you did recently, and what concrete actions/PRs you plan next (plus any suggestions if the OKR needs adjustment).\n")
-	b.WriteString("   - For an Assigned Objective, one consolidated check-in on the Objective ID (covering its KRs) is enough; you may also submit separate check-ins on any `★ FOCUS` or standalone KR when helpful.\n")
+	b.WriteString("   - " + checkinNodeGuidance + " This applies even if the Objective has only one KR.\n")
 
 	return b.String()
 }
