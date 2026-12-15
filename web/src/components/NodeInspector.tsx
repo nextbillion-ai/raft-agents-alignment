@@ -156,9 +156,7 @@ export function NodeInspector({
   const [assigneeIds, setAssigneeIds] = useState<string[]>(
     (node.assignments ?? []).map((a) => a.agent_id),
   );
-  const [prioritizeAssigneeIds, setPrioritizeAssigneeIds] = useState<string[]>(() =>
-    (node.assignments ?? []).map((a) => a.agent_id),
-  );
+  const [agentQuery, setAgentQuery] = useState('');
   const [localSaving, setLocalSaving] = useState(false);
   const saving = externalSaving || localSaving;
   const [copyingKRs, setCopyingKRs] = useState(false);
@@ -199,7 +197,7 @@ export function NodeInspector({
       setEffectiveUntil(nextEffectiveUntil);
       setDriveInterval(nextDriveInterval);
       setAssigneeIds(nextAssigneeIds);
-      setPrioritizeAssigneeIds(nextAssigneeIds);
+      setAgentQuery('');
       return;
     }
 
@@ -328,6 +326,11 @@ export function NodeInspector({
       (n) => n.parent_id === parentNode.id && n.node_type === 'kr' && n.status === 'active',
     );
   }, [allNodesFlat, parentNode]);
+
+  const savedAssigneeIds = useMemo(
+    () => (node.assignments ?? []).map((a) => a.agent_id),
+    [node.assignments],
+  );
 
   const toggleAgent = (id: string) => {
     if (!canEdit || saving) return;
@@ -675,12 +678,14 @@ export function NodeInspector({
                     agents={agents}
                     extraAgents={node.assignments}
                     selectedIds={assigneeIds}
-                    prioritizeIds={prioritizeAssigneeIds}
+                    prioritizeIds={savedAssigneeIds}
                     onToggle={toggleAgent}
                     focusOwnerIds={parentOwnerIds}
                     showFocusBadge={node.node_type === 'kr'}
                     disabled={!canEdit || saving}
                     showSearch={canEdit}
+                    query={agentQuery}
+                    onQueryChange={setAgentQuery}
                     emptyText="No agents found."
                     maxHeightClassName="max-h-52"
                   />

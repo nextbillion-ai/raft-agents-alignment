@@ -30,6 +30,8 @@ export interface AgentPickerProps {
   disabled?: boolean;
   showSearch?: boolean;
   autoFocusSearch?: boolean;
+  query?: string;
+  onQueryChange?: (query: string) => void;
   searchPlaceholder?: string;
   emptyText?: string;
   noMatchText?: string;
@@ -47,12 +49,21 @@ export function AgentPicker({
   disabled = false,
   showSearch = true,
   autoFocusSearch = false,
+  query: controlledQuery,
+  onQueryChange,
   searchPlaceholder = 'Filter agents by name or @handle…',
   emptyText = 'No agents synced yet. Sync agents first in the Agents tab.',
   noMatchText = 'No matching agents.',
   maxHeightClassName = 'max-h-52',
 }: AgentPickerProps) {
-  const [query, setQuery] = useState('');
+  const [internalQuery, setInternalQuery] = useState('');
+  const query = controlledQuery !== undefined ? controlledQuery : internalQuery;
+  const setQuery = (next: string) => {
+    if (controlledQuery === undefined) {
+      setInternalQuery(next);
+    }
+    onQueryChange?.(next);
+  };
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const prioritySet = useMemo(() => new Set(prioritizeIds ?? []), [prioritizeIds]);
