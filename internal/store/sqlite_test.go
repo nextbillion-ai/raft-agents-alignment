@@ -744,4 +744,92 @@ func TestSubtreeEdgeCasesInactiveIntermediateDeepNestingMetadataAndScopedMoves(t
 	if !foundUnderKR {
 		t.Fatalf("expected KR-parented assigned Objective %s to remain visible in AlignedObjectives, got %+v", oUnderKR.ID, bObjs)
 	}
+
+	// 7. Historical ancestor path strings must not leak after a parent Objective later moves into viewer's subtree
+	oSubInA, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oBranchA.ID, NodeType: model.NodeTypeObjective, Title: "Transferable Sub",
+	}, admin)
+	oSubInAChild, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oSubInA.ID, NodeType: model.NodeTypeObjective, Title: "Transferable Child",
+	}, admin)
+	krInner, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oSubInA.ID, NodeType: model.NodeTypeKR, Title: "Inner KR", AssigneeIDs: []string{"ag-b"},
+	}, admin)
+	// Move krInner from oSubInA -> oSubInAChild while both still live under Secret Branch A
+	_, _, err = st.UpdateNode(ctx, krInner.ID, UpdateNodeInput{ParentID: &oSubInAChild.ID}, admin)
+	if err != nil {
+		t.Fatalf("move krInner inside A: %v", err)
+	}
+	// Now move oSubInA (and its subtree) into Secret Branch B
+	_, _, err = st.UpdateNode(ctx, oSubInA.ID, UpdateNodeInput{ParentID: &oBranchB.ID}, admin)
+	if err != nil {
+		t.Fatalf("move oSubInA into B: %v", err)
+	}
+	bObjs, _, err = st.GetAgentOKRs(ctx, "ag-b", false)
+	if err != nil {
+		t.Fatalf("GetAgentOKRs ag-b after subtree transfer: %v", err)
+	}
+	var findKR func(subs []model.AgentSubObjective, targetID string) *model.AgentKRBrief
+	findKR = func(subs []model.AgentSubObjective, targetID string) *model.AgentKRBrief {
+		for i := range subs {
+			for j := range subs[i].ActiveKRs {
+				if subs[i].ActiveKRs[j].ID == targetID {
+					return &subs[i].ActiveKRs[j]
+				}
+			}
+			if found := findKR(subs[i].SubObjectives, targetID); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+	innerKRView := findKR(bObjs[0].SubObjectives, krInner.ID)
+	if innerKRView == nil {
+		t.Fatalf("expected krInner inside ag-b's transferred subtree")
+	}
+	for _, ev := range innerKRView.RecentEvents {
+		if strings.Contains(ev.Summary, "Secret Branch A") || strings.Contains(ev.DetailJSON, "Secret Branch A") || strings.Contains(ev.DetailJSON, oBranchA.ID) {
+			t.Fatalf("transferred KR event leaked historical out-of-scope ancestor Branch A: %+v", ev)
+		}
+	}
+
+	// 8. Assigned child Objective sorting before its assigned ancestor must still expand ancestor's other branches
+	oAncestor, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		NodeType: model.NodeTypeObjective, Title: "Sort Ancestor", SortOrder: 100, AssigneeIDs: []string{"ag-m"},
+	}, admin)
+	oSortedChild, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oAncestor.ID, NodeType: model.NodeTypeObjective, Title: "Sort Child First", SortOrder: 1, AssigneeIDs: []string{"ag-m"},
+	}, admin)
+	oOtherBranch, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oAncestor.ID, NodeType: model.NodeTypeObjective, Title: "Sibling Owned Branch", SortOrder: 50,
+	}, admin)
+	krInternal, _, _ := st.CreateNode(ctx, CreateNodeInput{
+		ParentID: &oOtherBranch.ID, NodeType: model.NodeTypeKR, Title: "Internal Move KR", AssigneeIDs: []string{"ag-m"},
+	}, admin)
+	_, _, err = st.UpdateNode(ctx, krInternal.ID, UpdateNodeInput{ParentID: &oSortedChild.ID}, admin)
+	if err != nil {
+		t.Fatalf("move krInternal between owned branches: %v", err)
+	}
+	mObjs, _, err := st.GetAgentOKRs(ctx, "ag-m", false)
+	if err != nil {
+		t.Fatalf("GetAgentOKRs ag-m: %v", err)
+	}
+	var internalKRView *model.AgentKRBrief
+	for _, o := range mObjs {
+		if o.Node.ID == oAncestor.ID {
+			internalKRView = findKR(o.SubObjectives, krInternal.ID)
+		}
+	}
+	if internalKRView == nil {
+		t.Fatalf("expected krInternal in ag-m's oAncestor subtree")
+	}
+	sawBothOwnedParents := false
+	for _, ev := range internalKRView.RecentEvents {
+		if ev.EventType == model.EventParentChanged && strings.Contains(ev.Summary, "Sibling Owned Branch") && strings.Contains(ev.Summary, "Sort Child First") {
+			sawBothOwnedParents = true
+		}
+	}
+	if !sawBothOwnedParents {
+		t.Fatalf("expected move between owned branches to preserve former parent in summary even when child sorts before ancestor, got %+v", internalKRView.RecentEvents)
+	}
 }
